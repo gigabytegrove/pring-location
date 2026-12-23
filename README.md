@@ -16,7 +16,7 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 ## Install
 
 ```sh
-git clone https://github.com/gigabytegrove/pring && cd pring
+git clone https://github.com/gigabytegrove/pring-location && cd pring-location
 cp .env.example .env                       # set PRING_PUBLIC_URL to the address phones will use
 docker compose run --rm --build apk        # builds and signs the Android app into ./apk
 docker compose up -d --build pring

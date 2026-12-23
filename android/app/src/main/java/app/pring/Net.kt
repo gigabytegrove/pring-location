@@ -1,0 +1,66 @@
+package app.pring
+
+import android.os.Build
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class HttpError(val code: Int, message: String) : IOException(message)
+
+object Net {
+    val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(40, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS)
+        // A redirect could carry the token or a location to another host, or down to plain http.
+        .followRedirects(false).build()
+
+    /** Accepts https anywhere, and http only where traffic stays on a private network or VPN. */
+    fun cleanServer(input: String): String? {
+        var s = input.trim().trimEnd('/')
+        if (s.isEmpty()) return null
+        if ("://" !in s) s = (if (isPrivate(s.substringBefore('/').substringBeforeLast(':'))) "http://" else "https://") + s
+        val u: HttpUrl = s.toHttpUrlOrNull() ?: return null
+        if (!u.isHttps && !isPrivate(u.host)) return null
+        return u.newBuilder().encodedPath("/").query(null).fragment(null).build().toString().trimEnd('/')
+    }
+
+    fun isPrivate(host: String): Boolean {
+        val h = host.lowercase().trim('[', ']')
+        if (h == "localhost" || h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".home.arpa") || h.endsWith(".internal") || h.endsWith(".ts.net")) return true
+        if (h.contains(':')) return h == "::1" || h.startsWith("fd") || h.startsWith("fc") || h.startsWith("fe80")
+        val o = h.split('.').map { it.toIntOrNull() ?: return !h.contains('.') }
+        if (o.size != 4) return !h.contains('.')
+        return o[0] == 10 || o[0] == 127 || (o[0] == 192 && o[1] == 168) || (o[0] == 172 && o[1] in 16..31) ||
+            (o[0] == 100 && o[1] in 64..127) || (o[0] == 169 && o[1] == 254)
+    }
+
+    private fun request(server: String, token: String?, path: String) = Request.Builder().url("$server/api/$path")
+        .apply { token?.let { header("Authorization", "Bearer $it") } }
+
+    /** Blocking; never call on the main thread. */
+    fun post(server: String, token: String?, path: String, body: JSONObject = JSONObject()): JSONObject {
+        val req = request(server, token, path).post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        http.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            val json = try { JSONObject(text) } catch (_: JSONException) { null }
+            if (!r.isSuccessful) throw HttpError(r.code, json?.optString("detail")?.takeIf { it.isNotEmpty() && !it.startsWith("[") } ?: "The server answered with an error (${r.code})")
+            return json ?: throw IOException("That address isn't a Pring server")
+        }
+    }
+
+    fun cancelUploads() = http.dispatcher.runningCalls().filter { it.request().url.encodedPath.endsWith("/points") }.forEach { it.cancel() }
+
+    fun pair(server: String, code: String) = post(server, null, "pair", JSONObject()
+        .put("code", code).put("kind", "device").put("label", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)).put("app_version", BuildConfig.VERSION_NAME))
+
+    fun socket(server: String, token: String, l: WebSocketListener): WebSocket = http.newWebSocket(request(server, token, "ws").build(), l)
+}

@@ -1,0 +1,14 @@
+.env
+/data/
+/apk/*
+!/apk/.gitkeep
+/signing/*
+!/signing/.gitkeep
+__pycache__/
+.pytest_cache/
+.gradle/
+.kotlin/
+.idea/
+android/**/build/
+local.properties
+*.jks

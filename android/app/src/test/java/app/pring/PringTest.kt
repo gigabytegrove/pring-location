@@ -1,0 +1,158 @@
+package app.pring
+
+import android.app.NotificationManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.location.Location
+import android.net.Uri
+import android.os.Looper
+import android.view.View
+import androidx.test.core.app.ApplicationProvider
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w390dp-h844dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PringTest {
+    private val web = MockWebServer()
+    private val seen = CopyOnWriteArrayList<Pair<String, JSONObject>>()
+    @Volatile private var online = true
+    @Volatile private var active = JSONArray()
+    private val app: App = ApplicationProvider.getApplicationContext()
+
+    private fun config() = JSONObject("""{"ping_interval_s":15,"stationary_interval_s":60,"stationary_after_s":300,"sos_interval_s":5,"emergency_number":"911"}""")
+    private fun alert(id: String, uid: Int, name: String) = JSONObject("""{"id":"$id","user_id":$uid,"name":"$name","started":1,"ended":null,"lat":40.0,"lon":-75.0,
+        "people":[{"user_id":1,"name":"Brad","delivered":5,"responding":null},{"user_id":3,"name":"Dana","delivered":5,"responding":6}]}""")
+    private fun syncBody() = JSONObject().put("config", config()).put("pings", JSONArray()).put("sos", active)
+
+    @Before fun setUp() {
+        web.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (!online) return MockResponse().setResponseCode(503)
+                val path = request.path!!; val body = request.body.readUtf8().let { if (it.startsWith("{")) JSONObject(it) else JSONObject() }
+                seen += path to body
+                val r = when {
+                    path == "/api/points" -> syncBody()
+                    path == "/api/sos" -> alert(body.getString("id"), 2, "Sam")
+                    path.endsWith("/reply") -> alert(path.split('/')[3], 9, "Lee")
+                    path.endsWith("/end") -> alert(path.split('/')[3], 2, "Sam").put("ended", 9)
+                    else -> JSONObject()
+                }
+                return MockResponse().setBody(r.toString())
+            }
+        }
+        web.start()
+        Engine.forget()
+        Engine.store.apply { server = web.url("/").toString().trimEnd('/'); token = "t"; person = "Sam"; personId = 2; config = config() }
+    }
+    @After fun tearDown() { online = true; Engine.forget(); settle(); web.shutdown() }
+
+    private fun settle(ms: Long = 0) {
+        val l = shadowOf(Engine.handler.looper)
+        if (ms > 0) l.idleFor(java.time.Duration.ofMillis(ms)) else l.idle()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+    private fun fix(t: Long, lat: Double) = Location("gps").apply { time = t; latitude = lat; longitude = -75.0; accuracy = 5f; elapsedRealtimeNanos = 1 }
+    private fun count(path: String) = seen.count { it.first == path }
+
+    @Test fun serverAddresses() {
+        assertEquals("http://192.168.1.5:8420", Net.cleanServer("192.168.1.5:8420"))
+        assertEquals("https://pring.example.com", Net.cleanServer(" pring.example.com/pair "))
+        assertEquals("http://nas.local:8420", Net.cleanServer("http://nas.local:8420/"))
+        assertNull(Net.cleanServer("http://pring.example.com"))
+        assertNull(Net.cleanServer("http://8.8.8.8"))
+        assertNull(Net.cleanServer("http://192.168.1.5@evil.com"))
+        assertNull(Net.cleanServer("http://10.0.0.1.evil.com"))
+        assertNull(Net.cleanServer("http://fd.evil.com"))
+    }
+
+    @Test fun offlineFixesAreKeptThenSentOnce() {
+        online = false
+        repeat(3) { Engine.onFix(fix(1000L + it, 40.0)) }; settle()
+        assertEquals(3, Engine.queue.size()); assertNotNull(Engine.lastError)
+        online = true
+        Engine.onFix(fix(5000, 40.1)); settle()
+        assertEquals(0, Engine.queue.size()); assertNull(Engine.lastError)
+        assertEquals(listOf(4), seen.filter { it.first == "/api/points" }.map { it.second.getJSONArray("points").length() })
+    }
+
+    @Test fun callForHelpRetriesUntilDelivered() {
+        online = false
+        Engine.callForHelp(); settle()
+        assertNotNull(Engine.store.sosId); assertFalse(Engine.store.sosSent)
+        settle(10_000); online = true; settle(4_000)
+        assertTrue(Engine.store.sosSent); assertEquals(1, count("/api/sos"))
+        settle(20_000); assertEquals(1, count("/api/sos"))
+        online = false; Engine.imSafe(); settle()
+        assertNotNull(Engine.store.sosId)
+        online = true; settle(4_000)
+        assertNull(Engine.store.sosId)
+    }
+
+    @Test fun someoneElsesCallAlarmsOnceAndStops() {
+        val nm = shadowOf(app.getSystemService(NotificationManager::class.java))
+        active = JSONArray().put(alert("a1", 9, "Lee"))
+        repeat(3) { Engine.onFix(fix(1000L + it, 40.0)); settle() }
+        val n = nm.getNotification("a1", 4)
+        assertNotNull(n.fullScreenIntent); assertEquals("Lee needs help", shadowOf(n).contentTitle)
+        assertEquals(1, count("/api/sos/a1/reply"))
+        Engine.silence("a1", true); settle()
+        assertEquals(2, count("/api/sos/a1/reply"))
+        active = JSONArray()
+        Engine.onFix(fix(9000, 40.0)); settle()
+        assertNull(nm.getNotification("a1", 4)); assertTrue(Engine.alerts.isEmpty())
+    }
+
+    @Test fun pingRingsOnceAndAnswers() {
+        val m = JSONObject().put("type", "ping").put("ping", JSONObject("""{"id":"p1","from_name":"Brad","created":1}""")).toString()
+        repeat(2) { Engine.onMessage(m) }; settle()
+        val n = shadowOf(app.getSystemService(NotificationManager::class.java)).getNotification("p1", 3)
+        assertEquals("Brad is pinging you", shadowOf(n).contentTitle)
+        Engine.answerPing("p1"); settle()
+        assertEquals("answered", seen.last().second.getString("state"))
+    }
+
+    @Test fun pace() {
+        val p = Pace(); val s = Engine.store
+        p.moved(fix(1, 40.0), 0)
+        assertEquals(15_000, p.interval(s, 299_000)); assertEquals(60_000, p.interval(s, 300_000))
+        p.moved(fix(2, 40.002), 310_000); assertEquals(15_000, p.interval(s, 311_000))
+        s.sosId = "x"; assertEquals(5_000, p.interval(s, 999_000))
+    }
+
+    @Test fun screensDraw() {
+        val out = File("build/screens").apply { mkdirs() }
+        fun shot(name: String, a: android.app.Activity) {
+            shadowOf(Looper.getMainLooper()).idle()
+            val v = a.window.decorView
+            v.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(1688, View.MeasureSpec.EXACTLY)); v.layout(0, 0, 780, 1688)
+            val b = Bitmap.createBitmap(780, 1688, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
+            File(out, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 90, it) }
+        }
+        shot("pair", Robolectric.buildActivity(PairActivity::class.java, Intent(Intent.ACTION_VIEW, Uri.parse("pring://pair?server=http%3A%2F%2F192.168.1.5%3A8420&code=ABCD-EFGH-JKLM"))).setup().get())
+        shot("phone", Robolectric.buildActivity(PhoneActivity::class.java).setup().get())
+        shot("main", Robolectric.buildActivity(MainActivity::class.java).setup().get())
+        Engine.callForHelp(); settle()
+        shot("sos", Robolectric.buildActivity(SosActivity::class.java).setup().get())
+        active = JSONArray().put(alert("a2", 9, "Lee")).put(Engine.mySos); Engine.onFix(fix(1, 40.0)); settle()
+        shot("alarm", Robolectric.buildActivity(AlarmActivity::class.java, Intent().putExtra("id", "a2")).setup().get())
+    }
+}

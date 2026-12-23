@@ -1,0 +1,12 @@
+{
+  "domain": "pring",
+  "name": "Pring",
+  "codeowners": ["@bradjtrammell"],
+  "config_flow": true,
+  "documentation": "https://github.com/gigabytegrove/pring",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/gigabytegrove/pring/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

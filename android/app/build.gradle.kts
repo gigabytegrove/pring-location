@@ -1,0 +1,50 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+val signing = Properties().apply {
+    val f = file(System.getenv("PRING_SIGNING") ?: "../../signing/signing.properties")
+    if (f.isFile) { f.inputStream().use(::load); setProperty("dir", f.parent) }
+}
+
+android {
+    namespace = "app.pring"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "app.pring"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0.0"
+        resValue("string", "app_name", providers.gradleProperty("pring.appName").get())
+    }
+    signingConfigs {
+        if (signing.containsKey("password")) create("release") {
+            storeFile = file(signing.getProperty("dir") + "/pring.jks")
+            storePassword = signing.getProperty("password")
+            keyAlias = "pring"
+            keyPassword = signing.getProperty("password")
+        }
+    }
+    buildTypes { release { signingConfig = signingConfigs.findByName("release") } }
+    buildFeatures { buildConfig = true; viewBinding = true }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    testOptions { unitTests.isIncludeAndroidResources = true }
+    lint { warningsAsErrors = false; abortOnError = true }
+}
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+}

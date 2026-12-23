@@ -1,0 +1,6 @@
+"""Constants for Pring."""
+DOMAIN = "pring"
+CONF_CODE = "code"
+EVENT_SOS = "pring_sos"
+EVENT_PLACE = "pring_place_changed"
+EVENT_PING = "pring_ping_answered"

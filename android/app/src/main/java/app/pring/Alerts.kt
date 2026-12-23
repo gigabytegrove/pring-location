@@ -1,0 +1,123 @@
+package app.pring
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+
+object Notify {
+    const val TRACKING_ID = 1
+    private const val ATTENTION_ID = 2
+    private const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"
+    private val c get() = Engine.ctx
+
+    fun channels(c: Context) {
+        val m = c.getSystemService(NotificationManager::class.java)
+        m.createNotificationChannel(NotificationChannel(TRACKING, c.getString(R.string.ch_tracking), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+        m.createNotificationChannel(NotificationChannel(PING, c.getString(R.string.ch_ping), NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(Uri.parse("android.resource://${c.packageName}/${R.raw.pring}"), AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            enableVibration(true); vibrationPattern = longArrayOf(0, 250, 120, 250, 120, 500)
+        })
+        // Silent on purpose: Siren plays the alarm, looping, on the alarm volume.
+        m.createNotificationChannel(NotificationChannel(HELP, c.getString(R.string.ch_help), NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null, null); lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setBypassDnd(true)
+        })
+        m.createNotificationChannel(NotificationChannel(STATUS, c.getString(R.string.ch_status), NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    private fun post(id: Int, tag: String?, n: Notification) = try { NotificationManagerCompat.from(c).notify(tag, id, n) } catch (e: SecurityException) { Log.w("Pring", "Notifications are not allowed", e) }
+    private fun open(cls: Class<*>, code: Int, f: Intent.() -> Unit = {}) = PendingIntent.getActivity(c, code,
+        Intent(c, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).apply(f), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    fun tracking(text: String): Notification = NotificationCompat.Builder(c, TRACKING).setSmallIcon(R.drawable.ic_notify)
+        .setContentTitle(c.getString(R.string.sharing_title)).setContentText(text).setOngoing(true).setOnlyAlertOnce(true)
+        .setContentIntent(open(MainActivity::class.java, 1))
+        .addAction(0, c.getString(R.string.call_for_help), open(MainActivity::class.java, 2) { action = MainActivity.ASK_HELP })
+        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE).build()
+
+    fun updateTracking(text: String) = post(TRACKING_ID, null, tracking(text))
+
+    fun ping(id: String, from: String) {
+        val ok = PendingIntent.getBroadcast(c, id.hashCode(), Intent(c, ReplyReceiver::class.java).setAction("ping").putExtra("id", id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        post(3, id, NotificationCompat.Builder(c, PING).setSmallIcon(R.drawable.ic_notify).setContentTitle(c.getString(R.string.ping_title, from))
+            .setContentText(c.getString(R.string.ping_text)).setPriority(NotificationCompat.PRIORITY_MAX).setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true).addAction(0, c.getString(R.string.im_ok), ok)
+            .setContentIntent(open(MainActivity::class.java, id.hashCode()) { action = "ping:$id"; putExtra("ping", id) }).build())
+    }
+    fun pingDone(id: String) = NotificationManagerCompat.from(c).cancel(id, 3)
+
+    fun sos(id: String, name: String, quiet: Boolean = false) {
+        val open = open(AlarmActivity::class.java, id.hashCode()) { putExtra("id", id) }
+        val go = PendingIntent.getBroadcast(c, id.hashCode(), Intent(c, ReplyReceiver::class.java).setAction("sos").putExtra("id", id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        post(4, id, NotificationCompat.Builder(c, HELP).setSmallIcon(R.drawable.ic_notify).setColor(c.getColor(R.color.sos)).setColorized(true)
+            .setContentTitle(c.getString(R.string.needs_help, name)).setContentText(c.getString(R.string.needs_help_text)).setOngoing(true).setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_MAX).setCategory(NotificationCompat.CATEGORY_ALARM).setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(open).apply { if (!quiet) { setFullScreenIntent(open, true); addAction(0, c.getString(R.string.responding), go) } }.build())
+    }
+    fun quiet(id: String) { Engine.alerts.firstOrNull { it.getString("id") == id }?.let { sos(id, it.getString("name"), quiet = true) } }
+
+    fun sosOver(id: String, name: String, by: String?) {
+        NotificationManagerCompat.from(c).cancel(id, 4)
+        post(5, id, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify).setAutoCancel(true)
+            .setContentTitle(c.getString(R.string.help_over, name)).apply { if (by != null) setContentText(c.getString(R.string.help_over_by, by)) }
+            .setContentIntent(open(MainActivity::class.java, 1)).build())
+    }
+
+    fun attention(text: String) = post(ATTENTION_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify)
+        .setContentTitle(c.getString(R.string.not_sharing)).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        .setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).build())
+    fun clearAttention() = NotificationManagerCompat.from(c).cancel(ATTENTION_ID)
+}
+
+/** The looping alarm for someone else's call for help. Uses the alarm volume, so it sounds in silent mode. */
+object Siren {
+    private val main = Handler(Looper.getMainLooper())
+    private var player: MediaPlayer? = null
+    private var buzz: Vibrator? = null
+    private val stopper = Runnable { halt() }
+    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+
+    fun start(c: Context) { main.post {
+        if (buzz != null) return@post
+        @Suppress("DEPRECATION")
+        buzz = (c.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator).also { it.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 300), 0), attrs) }
+        val own = Uri.parse("android.resource://${c.packageName}/${R.raw.siren}")
+        for (uri in listOf(own, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))) {
+            val p = MediaPlayer()
+            try { p.setAudioAttributes(attrs); p.setDataSource(c, uri ?: continue); p.isLooping = true; p.prepare(); p.start(); player = p; break }
+            catch (e: Exception) { p.release(); Log.e("Pring", "Could not play $uri", e) }
+        }
+        main.postDelayed(stopper, 5 * 60_000L)
+    } }
+    fun stop() { main.post { halt() } }
+    private fun halt() { main.removeCallbacks(stopper); player?.release(); player = null; buzz?.cancel(); buzz = null }
+}
+
+class ReplyReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        val id = i.getStringExtra("id") ?: return
+        when (i.action) {
+            "ping" -> { Notify.pingDone(id); Engine.answerPing(id) }
+            "sos" -> Engine.silence(id, responding = true)
+        }
+        val done = goAsync()
+        Engine.handler.post { done.finish() }
+    }
+}

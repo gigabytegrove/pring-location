@@ -1,0 +1,10 @@
+import logging
+
+import uvicorn
+
+from . import settings
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+uvicorn.run("app.main:app", host="0.0.0.0", port=settings.PORT, access_log=False, server_header=False,
+            proxy_headers=True, forwarded_allow_ips=settings.TRUSTED_PROXIES)

@@ -1,0 +1,18 @@
+<resources>
+    <style name="Pring" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/teal</item><item name="colorOnPrimary">@color/on_teal</item>
+        <item name="android:colorBackground">@color/ground</item><item name="colorSurface">@color/ground</item>
+        <item name="colorSurfaceContainerHigh">@color/card</item><item name="colorOnSurface">@color/ink</item>
+        <item name="colorOnSurfaceVariant">@color/soft</item><item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:fontFamily">@font/atkinson</item><item name="fontFamily">@font/atkinson</item>
+    </style>
+    <style name="H1"><item name="android:textSize">28sp</item><item name="android:textStyle">bold</item><item name="android:textColor">@color/ink</item></style>
+    <style name="Body"><item name="android:textSize">17sp</item><item name="android:textColor">@color/ink</item><item name="android:lineSpacingMultiplier">1.15</item></style>
+    <style name="Big" parent="Widget.Material3.Button">
+        <item name="android:minHeight">60dp</item><item name="android:textSize">18sp</item><item name="android:textStyle">bold</item><item name="cornerRadius">14dp</item>
+        <item name="android:layout_width">match_parent</item><item name="android:layout_height">wrap_content</item><item name="android:layout_marginTop">6dp</item>
+    </style>
+    <style name="Big.Help"><item name="backgroundTint">@color/sos</item><item name="android:textColor">#FFFFFF</item></style>
+    <style name="Big.OnRed"><item name="backgroundTint">#FFFFFF</item><item name="android:textColor">#8F0B20</item></style>
+    <style name="Big.Quiet" parent="Widget.Material3.Button.TextButton"><item name="android:minHeight">56dp</item><item name="android:textSize">17sp</item><item name="android:layout_width">match_parent</item><item name="android:layout_height">wrap_content</item></style>
+</resources>

@@ -1,0 +1,11 @@
+location_at:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: pring
+    time:
+      required: true
+      selector:
+        datetime:

@@ -1,0 +1,275 @@
+package app.pring
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.location.Location
+import android.location.LocationManager
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArraySet
+
+/**
+ * The app's core: uploads, commands from the server, and calls for help.
+ * All work runs on one background thread, so nothing here needs locks. UI reads the @Volatile fields.
+ */
+@SuppressLint("StaticFieldLeak") // holds the application context only
+object Engine {
+    private const val TAG = "Pring"
+    lateinit var ctx: Context private set
+    lateinit var store: Store private set
+    lateinit var queue: Queue private set
+    lateinit var handler: Handler private set
+    private val main = Handler(Looper.getMainLooper())
+    private val watchers = CopyOnWriteArraySet<() -> Unit>()
+
+    @Volatile var lastUpload = 0L; private set          // elapsedRealtime
+    @Volatile var lastError: String? = null; private set
+    @Volatile var lastFix: Location? = null; private set
+    @Volatile var alerts: List<JSONObject> = emptyList(); private set   // other people's active calls for help
+    @Volatile var mySos: JSONObject? = null; private set                 // my own, as the server sees it
+    private val shownPings = LinkedHashSet<String>()
+
+    /** Set by the service while it runs. */
+    @Volatile var onConfig: (() -> Unit)? = null
+    @Volatile var fixNow: (() -> Unit)? = null
+
+    fun init(c: Context) {
+        ctx = c.applicationContext
+        store = Store(ctx); queue = Queue(ctx)
+        handler = Handler(HandlerThread("pring").apply { start() }.looper)
+    }
+
+    fun watch(f: () -> Unit) { watchers += f }
+    fun unwatch(f: () -> Unit) { watchers -= f }
+    private fun changed() = watchers.forEach { main.post(it) }
+
+    // ------------------------------------------------------------ locations
+
+    fun onFix(l: Location) = handler.post {
+        if (!store.paired || !l.latitude.isFinite() || !l.longitude.isFinite()) return@post
+        lastFix = l
+        queue.add(l.time, JSONObject().put("ts", l.time).put("lat", l.latitude).put("lon", l.longitude).apply {
+            if (l.hasAccuracy()) put("acc", l.accuracy.toDouble())
+            if (l.hasAltitude() && l.altitude in -2000.0..100000.0) put("alt", l.altitude)
+            if (l.hasSpeed() && l.speed in 0f..1500f) put("speed", l.speed.toDouble())
+            if (l.hasBearing() && l.bearing in 0f..360f) put("bearing", l.bearing.toDouble())
+            battery().first?.let { put("battery", it) }
+        })
+        upload()
+    }
+
+    private fun battery(): Pair<Int?, Boolean> {
+        val i = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null to false
+        val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1); val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        return (if (level >= 0 && scale > 0) level * 100 / scale else null) to (i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
+    }
+
+    private fun gpsState(): String = when {
+        !Access.fineLocation(ctx) || !Access.background(ctx) -> "no_permission"
+        !androidx.core.location.LocationManagerCompat.isLocationEnabled(ctx.getSystemService(LocationManager::class.java)) -> "off"
+        lastFix.let { it == null || SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos > 120_000_000_000 } -> "searching"
+        else -> "ok"
+    }
+
+    /** Sends everything waiting, or just a sign of life. Runs on the engine thread. */
+    fun upload() {
+        val server = store.server ?: return; val token = store.token ?: return
+        try {
+            do {
+                val (points, last) = queue.batch()
+                val (level, charging) = battery()
+                val body = JSONObject().put("points", points).put("charging", charging).put("gps", gpsState())
+                    .put("app_version", BuildConfig.VERSION_NAME).apply { level?.let { put("battery", it) } }
+                val reply = try { Net.post(server, token, "points", body) } catch (e: HttpError) {
+                    if (e.code != 422) throw e
+                    Log.e(TAG, "Server refused a batch of ${points.length()} locations; skipping it", e)
+                    queue.removeThrough(last); continue
+                }
+                if (points.length() > 0) queue.removeThrough(last)
+                lastUpload = SystemClock.elapsedRealtime(); lastError = null
+                sync(reply)
+            } while (queue.size() > 0)
+        } catch (e: HttpError) {
+            if (e.code == 401) disconnected() else lastError = e.message
+        } catch (e: IOException) {
+            lastError = "Can't reach the server"
+        } catch (e: org.json.JSONException) {
+            Log.e(TAG, "Unreadable reply from the server", e); lastError = "The server sent a reply this app can't read. Update the app."
+        }
+        changed()
+    }
+
+    /** Called every interval, so the server hears from us even when GPS has nothing new. */
+    fun heartbeat(interval: Long) = handler.post {
+        pushSos()
+        if (SystemClock.elapsedRealtime() - lastUpload > interval * 3 / 2) upload()
+    }
+
+    // ------------------------------------------------------------ commands from the server
+
+    fun onMessage(text: String) = handler.post {
+        try {
+            val m = JSONObject(text)
+            when (m.getString("type")) {
+                "sync" -> sync(m)
+                "ping" -> pinged(m.getJSONObject("ping"))
+                "sos" -> oneSos(m.getJSONObject("sos"))
+            }
+            changed()
+        } catch (e: org.json.JSONException) { Log.e(TAG, "Unreadable message from the server", e) }
+    }
+
+    fun sync(j: JSONObject) {
+        val cfg = j.getJSONObject("config")
+        if (cfg.toString() != store.config.toString()) { store.config = cfg; onConfig?.let { main.post(it) } }
+        j.getJSONArray("pings").each(::pinged)
+        val active = ArrayList<JSONObject>().apply { j.getJSONArray("sos").each { add(it) } }
+        val mine = active.firstOrNull { it.getInt("user_id") == store.personId }
+        if (mine != null) mySosIs(mine)
+        else if (store.sosId != null && store.sosSent) mySosEnded()
+        val others = active.filter { it.getInt("user_id") != store.personId }
+        val gone = alerts.filter { a -> others.none { it.getString("id") == a.getString("id") } }
+        alerts = others
+        gone.forEach { Notify.sosOver(it.getString("id"), it.getString("name"), null) }
+        others.forEach(::incoming)
+        if (others.isEmpty()) { Siren.stop(); if (store.silenced.isNotEmpty()) store.silenced = emptySet() }
+    }
+
+    private fun oneSos(s: JSONObject) {
+        val ended = !s.isNull("ended")
+        if (s.getInt("user_id") == store.personId) { if (ended) mySosEnded() else mySosIs(s); return }
+        val id = s.getString("id"); val known = alerts.any { it.getString("id") == id }
+        alerts = alerts.filter { it.getString("id") != id } + (if (ended) emptyList() else listOf(s))
+        if (ended) {
+            if (known) Notify.sosOver(id, s.getString("name"), s.optString("ended_by"))
+            if (alerts.none { it.getString("id") !in store.silenced }) Siren.stop()
+        } else incoming(s)
+    }
+
+    private fun pinged(p: JSONObject) {
+        val id = p.getString("id")
+        if (shownPings.add(id)) {
+            Notify.ping(id, p.getString("from_name"))
+            fixNow?.invoke()
+        }
+        if (shownPings.size > 200) shownPings.remove(shownPings.first())
+        quietly { Net.post(store.server!!, store.token, "pings/$id", JSONObject().put("state", "delivered")) }
+    }
+
+    fun answerPing(id: String) = handler.post {
+        quietly { Net.post(store.server!!, store.token, "pings/$id", JSONObject().put("state", "answered")) }
+    }
+
+    // ------------------------------------------------------------ someone else needs help
+
+    private val announced = HashSet<String>()
+
+    private fun incoming(s: JSONObject) {
+        val id = s.getString("id")
+        if (id in store.silenced || !announced.add(id)) return
+        Notify.sos(id, s.getString("name"))
+        Siren.start(ctx)
+        reply(id, "delivered")
+    }
+
+    fun silence(id: String, responding: Boolean) {
+        Siren.stop(); Notify.quiet(id)
+        handler.post {
+            store.silenced = store.silenced + id
+            if (responding) reply(id, "responding")
+        }
+    }
+
+    private fun reply(id: String, state: String, tries: Int = 0) {
+        try { oneSos(Net.post(store.server ?: return, store.token, "sos/$id/reply", JSONObject().put("state", state))); changed() }
+        catch (_: IOException) { if (tries < 60) handler.postDelayed({ reply(id, state, tries + 1) }, 5000) }
+    }
+
+    // ------------------------------------------------------------ I need help
+
+    fun callForHelp() {
+        if (store.sosId == null) { store.sosSent = false; store.sosEnding = false; store.sosId = UUID.randomUUID().toString() }
+        changed()
+        Net.cancelUploads() // an upload stuck on a bad connection must not hold this up
+        handler.postAtFrontOfQueue { pushSos(); onConfig?.let { main.post(it) }; fixNow?.invoke() }
+    }
+
+    fun imSafe() {
+        store.sosEnding = true; changed()
+        handler.post { pushSos() }
+    }
+
+    private val retrySos = Runnable { pushSos() }
+
+    /** Keeps trying every few seconds until the server confirms. */
+    private fun pushSos() {
+        handler.removeCallbacks(retrySos)
+        val id = store.sosId ?: return; val server = store.server ?: return
+        try {
+            if (store.sosEnding) {
+                // Even if we never heard back from the first request, the server may have it.
+                try { Net.post(server, store.token, "sos/$id/end") } catch (e: HttpError) { if (e.code != 404) throw e }
+                mySosEnded()
+            } else if (!store.sosSent) {
+                val at = lastFix
+                val s = Net.post(server, store.token, "sos", JSONObject().put("id", id).apply {
+                    if (at != null) { put("lat", at.latitude); put("lon", at.longitude); if (at.hasAccuracy()) put("acc", at.accuracy.toDouble()) }
+                })
+                if (s.isNull("ended")) mySosIs(s) else mySosEnded()
+            }
+        } catch (e: HttpError) {
+            if (e.code == 401) return disconnected()
+            handler.postDelayed(retrySos, 3000)
+        } catch (_: IOException) { handler.postDelayed(retrySos, 3000) }
+        changed()
+    }
+
+    private fun mySosIs(s: JSONObject) {
+        val started = store.sosId == null
+        store.sosId = s.getString("id"); store.sosSent = true; mySos = s
+        if (started) onConfig?.let { main.post(it) }
+    }
+
+    private fun mySosEnded() {
+        store.sosId = null; store.sosSent = false; store.sosEnding = false; mySos = null
+        onConfig?.let { main.post(it) }
+        changed()
+    }
+
+    // ------------------------------------------------------------ connecting and disconnecting
+
+    fun paired(server: String, reply: JSONObject) {
+        queue.clear(); store.clear()
+        store.server = server; store.person = reply.getString("person"); store.personId = reply.getInt("user_id")
+        store.config = reply.getJSONObject("config"); store.token = reply.getString("token")
+        lastError = null; changed()
+    }
+
+    private fun disconnected() { forget(); Notify.attention(ctx.getString(R.string.was_disconnected)) }
+
+    fun forget() {
+        Siren.stop(); alerts = emptyList(); mySos = null; announced.clear()
+        store.clear(); queue.clear()
+        ctx.stopService(Intent(ctx, TrackerService::class.java))
+        changed()
+    }
+
+    fun unpair() = handler.post {
+        quietly { Net.post(store.server!!, store.token, "unpair") }
+        forget()
+    }
+
+    private inline fun quietly(f: () -> Unit) { try { if (store.paired) f() } catch (e: IOException) { Log.w(TAG, "Request failed: ${e.message}") } }
+}
+
+inline fun JSONArray.each(f: (JSONObject) -> Unit) { for (i in 0 until length()) f(getJSONObject(i)) }

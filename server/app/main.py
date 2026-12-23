@@ -71,7 +71,7 @@ async def lifespan(app: FastAPI):
         print(f"\n{'=' * 56}\n  {settings.APP_NAME} is ready to set up.\n  Setup code: {code}\n{'=' * 56}\n", flush=True)
     app.state.http = httpx.AsyncClient(
         timeout=15, follow_redirects=True,
-        headers={"User-Agent": f"Pring/{VERSION} (self-hosted; +https://github.com/gigabytegrove/pring)"})
+        headers={"User-Agent": f"Pring/{VERSION} (self-hosted; +https://github.com/gigabytegrove/pring-location)"})
     task = asyncio.create_task(janitor())
     yield
     task.cancel()

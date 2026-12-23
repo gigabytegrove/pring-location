@@ -1,0 +1,8 @@
+{
+  "entity": {
+    "sensor": {"place": {"default": "mdi:map-marker"}, "arrived": {"default": "mdi:map-marker-check"}, "time_there": {"default": "mdi:timer-sand"}},
+    "binary_sensor": {"sos": {"default": "mdi:shield-check", "state": {"on": "mdi:alarm-light"}}},
+    "button": {"ping": {"default": "mdi:bell-ring"}}
+  },
+  "services": {"location_at": {"service": "mdi:map-clock"}}
+}

@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Pring",
+        "description": "In Pring, open Settings and choose Connect Home Assistant to get a code.",
+        "data": {"url": "Server address", "code": "Code"},
+        "data_description": {"url": "For example http://192.168.1.10:8420", "code": "Works once, for 30 minutes"}
+      },
+      "reauth_confirm": {
+        "title": "Reconnect to Pring",
+        "description": "Pring disconnected this Home Assistant. Get a new code in Pring under Settings, Connect Home Assistant.",
+        "data": {"code": "Code"}
+      }
+    },
+    "error": {
+      "cannot_connect": "Can't reach a Pring server at that address",
+      "invalid_url": "Enter an address that starts with http:// or https://",
+      "invalid_code": "That code is wrong or has expired"
+    },
+    "abort": {"already_configured": "This server is already connected", "reauth_successful": "Pring is connected again"}
+  },
+  "entity": {
+    "sensor": {
+      "place": {"name": "Place"}, "arrived": {"name": "Arrived"}, "time_there": {"name": "Time at place"},
+      "speed": {"name": "Speed"}, "battery": {"name": "Battery"}, "last_seen": {"name": "Last update"}
+    },
+    "binary_sensor": {"sos": {"name": "Call for help"}, "online": {"name": "Phone reporting"}},
+    "button": {"ping": {"name": "Ping"}}
+  },
+  "services": {
+    "location_at": {
+      "name": "Get location at a time",
+      "description": "Returns where a person was at a given time, and how long they were there.",
+      "fields": {
+        "device_id": {"name": "Person", "description": "The person to look up."},
+        "time": {"name": "Time", "description": "The moment to look up."}
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+"""Live connections: browsers, phones and Home Assistant all listen on one WebSocket."""
+import asyncio
+from dataclasses import dataclass, field
+
+
+@dataclass(eq=False)
+class Client:
+    user_id: int | None
+    kind: str
+    token: str
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=500))
+
+
+class Hub:
+    def __init__(self):
+        self.clients: set[Client] = set()
+        self.loop: asyncio.AbstractEventLoop | None = None
+
+    def _put(self, targets, msg):
+        for c in targets:
+            if c.queue.full():  # a stalled client reconnects and gets full state again
+                while not c.queue.empty():
+                    c.queue.get_nowait()
+                c.queue.put_nowait(None)
+            else:
+                c.queue.put_nowait(msg)
+
+    def send(self, msg: dict | None, *, user_id=None, kind=None, token=None):
+        """Safe to call from any thread. No filters means everyone."""
+        def go():
+            self._put([c for c in self.clients
+                       if (user_id is None or c.user_id == user_id)
+                       and (kind is None or c.kind == kind)
+                       and (token is None or c.token == token)], msg)
+        if self.loop:
+            self.loop.call_soon_threadsafe(go)

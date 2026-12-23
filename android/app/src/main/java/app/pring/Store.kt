@@ -1,0 +1,63 @@
+package app.pring
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import androidx.core.content.edit
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** What this phone remembers: its connection, the server's settings, and a call for help in progress. */
+class Store(ctx: Context) {
+    private val p = ctx.getSharedPreferences("pring", Context.MODE_PRIVATE)
+    private fun str(k: String) = p.getString(k, null)
+    private fun put(k: String, v: String?) = p.edit(commit = true) { putString(k, v) }
+
+    var server get() = str("server"); set(v) = put("server", v)
+    var token get() = str("token"); set(v) = put("token", v)
+    var person get() = str("person"); set(v) = put("person", v)
+    var personId get() = p.getInt("person_id", 0); set(v) = p.edit { putInt("person_id", v) }
+    var config: JSONObject
+        get() = JSONObject(str("config") ?: "{}")
+        set(v) = put("config", v.toString())
+
+    /** My own call for help. Saved to disk so it survives the app being killed before it is delivered. */
+    var sosId get() = str("sos"); set(v) = put("sos", v)
+    var sosSent get() = p.getBoolean("sos_sent", false); set(v) = p.edit(commit = true) { putBoolean("sos_sent", v) }
+    var sosEnding get() = p.getBoolean("sos_ending", false); set(v) = p.edit(commit = true) { putBoolean("sos_ending", v) }
+
+    /** Other people's calls for help that someone already silenced on this phone. */
+    var silenced: Set<String>
+        get() = p.getStringSet("silenced", emptySet())!!.toSet()
+        set(v) = p.edit { putStringSet("silenced", v) }
+
+    val paired get() = server != null && token != null
+    fun seconds(key: String, default: Int) = config.optInt(key, default).coerceIn(5, 86400) * 1000L
+    fun clear() = p.edit(commit = true) { clear() }
+}
+
+/** Fixes waiting to be uploaded. Nothing is dropped while the phone is offline (up to about a month at 15 s). */
+class Queue(ctx: Context) : SQLiteOpenHelper(ctx, "queue.db", null, 1) {
+    override fun onCreate(db: SQLiteDatabase) = db.execSQL("CREATE TABLE q(ts INTEGER PRIMARY KEY, json TEXT NOT NULL)")
+    override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) = Unit
+
+    fun add(ts: Long, json: JSONObject) {
+        writableDatabase.insertWithOnConflict("q", null, ContentValues().apply { put("ts", ts); put("json", json.toString()) },
+            SQLiteDatabase.CONFLICT_IGNORE)
+        writableDatabase.execSQL("DELETE FROM q WHERE ts <= (SELECT ts FROM q ORDER BY ts DESC LIMIT 1 OFFSET $MAX)")
+    }
+
+    /** Oldest first, with the timestamp of the last one so exactly this batch can be removed after upload. */
+    fun batch(): Pair<JSONArray, Long> = readableDatabase.rawQuery("SELECT ts,json FROM q ORDER BY ts LIMIT 500", null).use {
+        val out = JSONArray(); var last = 0L
+        while (it.moveToNext()) { last = it.getLong(0); out.put(JSONObject(it.getString(1))) }
+        out to last
+    }
+
+    fun removeThrough(ts: Long) { writableDatabase.delete("q", "ts <= ?", arrayOf(ts.toString())) }
+    fun size() = android.database.DatabaseUtils.queryNumEntries(readableDatabase, "q")
+    fun clear() { writableDatabase.delete("q", null, null) }
+
+    private companion object { const val MAX = 180_000 }
+}

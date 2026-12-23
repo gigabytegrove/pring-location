@@ -1,0 +1,40 @@
+"""Environment settings (fixed at start) and tracking config (editable live in the web UI)."""
+import os
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+
+def env(name: str, default: str = "") -> str:
+    return os.environ.get(name, "").strip() or default
+
+
+APP_NAME = env("PRING_NAME", "Pring")
+DATA_DIR = Path(env("PRING_DATA_DIR", "./data"))
+APK_PATH = Path(env("PRING_APK", "/apk/pring.apk"))
+PORT = int(env("PRING_LISTEN_PORT", "8420"))
+# The address phones use. When empty, the address in the admin's browser is used.
+PUBLIC_URL = env("PRING_PUBLIC_URL").rstrip("/")
+TRUSTED_PROXIES = env("PRING_TRUSTED_PROXIES", "127.0.0.1")
+TILE_URL = env("PRING_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+TILE_ATTRIBUTION = env("PRING_TILE_ATTRIBUTION", "© OpenStreetMap contributors")
+TILE_CACHE_DAYS = int(env("PRING_TILE_CACHE_DAYS", "30"))
+
+
+class Config(BaseModel):
+    """Phones receive changes to these immediately; no app update or restart needed."""
+
+    model_config = {"extra": "forbid"}
+
+    ping_interval_s: int = Field(15, ge=5, le=3600)
+    # Used once a phone has stayed put for stationary_after_s. Equal to the interval = never slow down.
+    stationary_interval_s: int = Field(15, ge=5, le=3600)
+    stationary_after_s: int = Field(300, ge=60, le=3600)
+    sos_interval_s: int = Field(5, ge=5, le=60)
+    max_accuracy_m: int = Field(100, ge=10, le=2000)
+    stay_radius_m: int = Field(75, ge=25, le=500)
+    min_stay_s: int = Field(300, ge=60, le=3600)
+    offline_after_s: int = Field(300, ge=60, le=86400)
+    retention_days: int = Field(30, ge=1, le=3650)
+    units: str = Field("imperial", pattern="^(imperial|metric)$")
+    emergency_number: str = Field("911", pattern=r"^[0-9+*#]{0,15}$")

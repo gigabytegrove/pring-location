@@ -19,7 +19,7 @@ android {
         targetSdk = 36
         // build-apk.sh passes the time of the build, so every new build counts as newer.
         versionCode = (providers.gradleProperty("pring.versionCode").orNull ?: "4").toInt()
-        versionName = "1.5.0"
+        versionName = "1.5.1"
         resValue("string", "app_name", providers.gradleProperty("pring.appName").get())
     }
     // The interface is the same one the server shows in a browser, packed into the app.

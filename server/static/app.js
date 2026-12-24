@@ -161,6 +161,7 @@ function receive(m) {
     drawPins();
     if (S.view === 'people' && !document.activeElement?.closest('.member')?.matches(':active')) drawPanel();
     if (S.sel === m.person.id && S.view === 'person') { drawHead(); follow(m.person); }
+    const box = $('.devicebox'); if (dlg.open && box?.uid === m.person.id) box.refresh();
   } else if (m.type === 'ping_update') {
     const p = m.ping;
     if (S.pings[p.to_user] === undefined && p.from_user !== S.me.id) return;
@@ -695,7 +696,38 @@ function personForm(u, users = [], friend = u?.role === 'friend') {
 
 /* ---- settings ---- */
 /* Phones report "1.3.0 (29909000)": the name people read and the build number that decides. */
-const appName = v => (v || '').replace(/ \(.*/, ''), appCode = v => +(/\((\d+)\)/.exec(v || '')?.[1] || 0);
+/* What a phone says about a newer build, in words. */
+const UPDATE_STATE = {
+  permission: "This phone doesn't let Pring install updates. On the phone, open Pring, Settings, This phone, Permissions, and allow Update by itself. The update then starts by itself.",
+  confirm: 'Android wants someone to approve it. On the phone, tap the notification "An update is ready".',
+  sos: 'Waiting for a call for help to end.', off: 'Automatic updates are turned off.', open: 'Installs once the app is closed.',
+  wifi: 'Waiting for Wi-Fi, for up to a day.', soon: 'Starts within a minute.', downloading: 'Downloading the update.', installing: 'Installing the update.',
+};
+const updateText = (state, note) => state === 'failed' ? `The last try failed. ${note || 'No reason was given'}.` : UPDATE_STATE[state] || '';
+function deviceStatus(d) {
+  if (!d.latest) return ['', "The app hasn't been built on this server yet. Run ./update.sh there."];
+  if (!d.behind) return ['.good', 'This phone has the newest version.'];
+  if (!d.asked) return ['', `An update is waiting. ${d.reports ? updateText(d.state, d.note) : 'It installs once the app is closed and the phone is on Wi-Fi.'}`];
+  if (now() - d.last_seen > 12e4) return ['.warn', `Update requested. The phone was last heard from ${ago(d.last_seen)}, and gets the request when it's back online.`];
+  if (!d.reports) return ['.warn', 'Update requested. This older app version can\'t say how it\'s going. It needs the app closed, Wi-Fi, and "Update by itself" allowed in its permissions.'];
+  return d.state_at < d.asked ? ['.warn', 'Update requested. Waiting for the phone to answer.'] : [d.state === 'failed' ? '.err' : '.warn', updateText(d.state, d.note)];
+}
+/* One person's phone. Stays current while it is open. */
+async function openDevice(u) {
+  const box = h('.pair.devicebox'); box.uid = u.id;
+  const draw = d => {
+    const [look, text] = deviceStatus(d), build = (name, code) => name ? `${name}, build ${code}` : 'Unknown';
+    const url = `${S.config.public_url || origin()}/download/pring.apk`;
+    box.replaceChildren(h('h1', {}, `${u.name}'s phone`),
+      h('dl.codes.status', {}, ...[['Phone', d.model || 'Unknown'], ['App', build(d.version, d.code)], ['Newest', d.latest ? build(d.latest, d.latest_code) : 'Not built yet'], ['Last heard from', d.last_seen ? ago(d.last_seen) : 'Never'], ['Battery', d.battery == null ? 'Unknown' : `${d.battery}%${d.charging ? ', charging' : ''}`]].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
+      h('p' + look, { role: 'status' }, text),
+      ...(d.behind && d.asked && (!d.reports || d.state === 'failed') ? [h('p.soft', {}, "Still on the old version after a few minutes? Open this address in the phone's browser and install the app over the old one. Don't uninstall it first."), h('p', {}, h('code', {}, url))] : []),
+      h('.row', {}, h('button', { onclick: () => dlg.close() }, 'Close'), d.behind && h('button.primary', { onclick: run(async () => { draw(await api(`people/${u.id}/phone/update`, 'POST')); toast('Update requested'); }) }, d.asked ? 'Try again now' : 'Force update')));
+  };
+  box.refresh = async () => { try { const d = await api(`people/${u.id}/phone`); if (box.isConnected) draw(d); } catch { /* the next report tries again */ } };
+  draw(await api(`people/${u.id}/phone`)); open(box);
+  dlg.addEventListener('close', () => { if (S.view === 'settings' && S.section === 'family') drawPanel(); }, { once: true });
+}
 const FIELDS = [
   ['ping_interval_s', 'Send location every', 'seconds', 5, 3600, 'Applies to every phone within moments. Shorter is more exact and uses more battery.'],
   ['stationary_interval_s', 'When staying put, send every', 'seconds', 5, 3600, 'Set higher than the line above, such as 60, to save battery.'],
@@ -730,7 +762,7 @@ const SECTIONS = {
       try { const r = await usesPhone('server', { url: e.target.url.value }); e.target.url.value = r.server; err.className = 'good'; err.textContent = 'This phone now uses that address.'; } catch (x) { err.className = 'err'; err.textContent = x.message; } b.disabled = false; } },
       h('label', {}, 'Server address', h('.searchbox', {}, h('input', { name: 'url', value: st.server, required: true, autocomplete: 'off', inputMode: 'url' }), h('button.primary.wide', { type: 'submit' }, 'Save')), h('small', {}, 'Saved only if it leads to the same server. You stay connected and keep everything.')), err),
       line('Connection', st.text), line('Permissions', st.missing ? `${st.missing} still to allow` : 'Everything is allowed', h('button' + (st.missing ? '.ping' : ''), { onclick: run(() => usesPhone('permissions')) }, st.missing ? 'Finish setup' : 'Review')),
-      line('App version', st.version + (st.update ? '. An update installs after you close the app.' : ''), st.update && h('button', { onclick: run(() => usesPhone('update')) }, 'Update now')),
+      line('App version', st.version + (st.update ? `. An update is waiting. ${updateText(st.updating?.state, st.updating?.note)}` : ''), st.update && h('button', { onclick: run(async () => { const r = await usesPhone('update'); toast(r.allowed ? 'Updating. Pring closes for a moment when it installs.' : 'Allow "Update by itself", then try again'); }) }, 'Update now')),
       line('Saved maps', `${bytes(st.maps)} for use offline`, h('button', { onclick: run(async () => { if (await ask('Clear saved maps?', 'Map areas load again the next time you look at them.', 'Clear maps')) { await usesPhone('clear-maps'); drawPanel(); } }) }, 'Clear')),
       line('Disconnect', 'Stops sharing from this phone', h('button.danger', { onclick: run(async () => { if (await ask('Disconnect this phone?', "It stops sharing your location, and you won't get pings or calls for help. You need a new code to connect again.", 'Disconnect')) await usesPhone('disconnect'); }) }, 'Disconnect'))];
   } },
@@ -758,9 +790,10 @@ const SECTIONS = {
   family: { title: 'Family and friends', icon: 'people', about: 'People, phones, invitations', admin: true, async view() {
     const users = await api('people');
     return [h('.row', {}, h('button.primary', { onclick: () => personForm(null, users) }, icon('plus'), 'Add family'), h('button', { onclick: () => personForm(null, users, true) }, icon('plus'), 'Invite a friend')),
-      h('.people', {}, users.map(u => { const p = who(u.id) || u, old = S.latest && p.app_version && appCode(p.app_version) < S.latest; return h('.person', {}, avatar(p),
+      h('.people', {}, users.map(u => { const p = who(u.id) || u, d = u.device; return h('.person', {}, avatar(p),
         h('span.who', {}, h('strong', {}, u.name, !!u.admin && h('span.badge', {}, 'Admin'), !!u.child && h('span.badge', {}, 'Child'), u.role === 'friend' && h('span.badge.friend', {}, 'Friend')),
-          h('span.fresh', {}, u.role === 'friend' ? `Sees ${u.sees.map(i => users.find(x => x.id === i)?.name).filter(Boolean).join(', ') || 'nobody'}. ${p.paired ? 'Phone connected' : 'No phone connected yet'}` : p.paired ? `${p.phone || 'Phone'} connected${p.app_version ? `, app ${appName(p.app_version)}` : ''}${old ? ', update waiting' : ''}` : 'No phone connected')),
+          h('span.fresh', {}, u.role === 'friend' ? `Sees ${u.sees.map(i => users.find(x => x.id === i)?.name).filter(Boolean).join(', ') || 'nobody'}.${d ? '' : ' No phone connected yet'}` : !d && 'No phone connected'),
+          d && h('button.device', { onclick: run(() => openDevice(u)), 'aria-label': `${u.name}'s phone: ${d.model || 'phone'}, app ${d.version}${d.behind ? ', update waiting' : ''}` }, icon('phone'), h('span', {}, d.model || 'Phone', h('small', {}, `App ${d.version || 'unknown'}${d.asked ? ', update requested' : d.behind ? ', update waiting' : ''}`)), icon('next'))),
         h('.row', {}, h('button' + (p.paired ? '' : '.primary'), { onclick: run(() => connectPhone(p, u.role === 'friend' && !p.paired)) }, icon('phone'), p.paired ? 'Replace phone' : u.role === 'friend' ? 'Get link' : 'Connect phone'), h('button.round', { onclick: () => personForm(u, users), 'aria-label': `Edit ${u.name}` }, icon('edit')))); }))];
   } },
   tracking: { title: 'Tracking', icon: 'sliders', about: 'Update interval, stops, history, units', admin: true, view() {

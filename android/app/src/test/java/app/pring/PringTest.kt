@@ -190,7 +190,21 @@ class PringTest {
         Engine.store.sosId = "x"; assertFalse(Updater.ready(now, false)); Engine.store.sosId = null
         Engine.store.updateTried = now; Engine.store.updateTries = 1; assertFalse(Updater.ready(now + 60_000, false)); assertTrue(Updater.ready(now + 3_700_000, false))
         Engine.store.config = config().put("auto_update", false); assertFalse(Updater.ready(now + 3_700_000, false))
-        Updater.offered(null)
+        // Asked for by an admin: right away, even so. Never during a call for help.
+        assertEquals("off", Updater.report().getString("state"))
+        val ask = JSONObject(app1.toString()).put("force", 5L); Engine.visible++
+        Updater.offered(ask); assertTrue(Updater.ready(now, true)); assertEquals("soon", Updater.report().getString("state"))
+        Engine.store.sosId = "x"; assertFalse(Updater.ready(now, true)); assertEquals("sos", Updater.report().getString("state")); Engine.store.sosId = null
+        Engine.store.updateTried = now; Engine.store.updateTries = 1; Updater.ended("failed:No room"); settle() // reported to the server at once
+        Updater.offered(ask); assertFalse("the same request doesn't loop", Updater.ready(now + 60_000, true))
+        assertEquals("No room", Updater.report().getString("note"))
+        Updater.offered(JSONObject(ask.toString()).put("force", 6L)); assertTrue("asked again", Updater.ready(now, true)); Engine.visible--
+        shadowOf(app.packageManager).setCanRequestPackageInstalls(false); assertFalse(Updater.ready(now, true)); assertEquals("permission", Updater.report().getString("state"))
+        shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
+        // A newer build doesn't start the wait for Wi-Fi over.
+        Engine.store.config = config(); Updater.offered(app1); Engine.store.updateSeen = 1000L
+        Updater.offered(JSONObject(app1.toString()).put("code", 100)); assertEquals(1000L, Engine.store.updateSeen)
+        Updater.offered(null); assertEquals("current", Updater.report().getString("state"))
     }
 
     @Test fun serverAddressCanChange() {

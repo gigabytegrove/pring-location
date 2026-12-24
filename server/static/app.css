@@ -250,3 +250,5 @@ summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:
 .line{display:grid;font-weight:700}.line small{display:block;font-weight:400;color:var(--soft);font-size:.875rem;overflow-wrap:anywhere}
 .menu .unlock h2{padding:0}
 @media (max-width:760px){.settings .line{grid-template-columns:1fr auto!important}.line .ctl{justify-content:flex-end}#toast{top:auto;bottom:80px;width:max-content}}
+.device{display:flex;align-items:center;gap:.6rem;width:100%;max-width:340px;margin-top:.45rem;padding:.4rem .7rem;text-align:left;background:var(--wash);border-color:transparent;border-radius:12px;font-weight:700}.device>span{flex:1;min-width:0;overflow-wrap:anywhere}.device small{display:block;font-weight:400;color:var(--soft);font-size:.875rem}
+.devicebox{width:min(420px,100%)}.devicebox code{overflow-wrap:anywhere;user-select:all}

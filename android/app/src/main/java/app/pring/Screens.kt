@@ -134,7 +134,7 @@ class MainActivity : Screen() {
     }
 
     private fun status() = JSONObject().put("server", Engine.store.server).put("version", BuildConfig.VERSION_NAME).put("text", TrackerService.statusText(this))
-        .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null)
+        .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null).put("updating", Updater.report())
         .put("crash", Engine.store.crash).put("sms", Texting.on(this)).put("motion", Motion.possible(this))
         .put("contacts", org.json.JSONArray(Texting.contacts().map { it.getString("name") }))
 
@@ -163,7 +163,11 @@ class MainActivity : Screen() {
                 else -> { smsAsked = id; smsAsk.launch(Manifest.permission.SEND_SMS) }
             }
             "help" -> { help(); answer() }
-            "update" -> { answer(); moveTaskToBack(true); main.postDelayed({ Engine.handler.post { Engine.store.updateTried = 0; Engine.store.updateTries = 0; Updater.consider(now = true) } }, 1500) }
+            "update" -> {
+                val may = Access.install(this)
+                if (may) Engine.handler.post { Updater.insist() } else startActivity(Intent(this, PhoneActivity::class.java))
+                answer(JSONObject().put("allowed", may))
+            }
             "background" -> { moveTaskToBack(true); answer() }
             "disconnect" -> { answer(); Engine.unpair() }
             else -> tell(JSONObject().put("id", id).put("error", "This app version doesn't know that setting"))

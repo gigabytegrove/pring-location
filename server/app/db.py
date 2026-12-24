@@ -136,6 +136,9 @@ class DB:
             self.c.execute("ALTER TABLE users ADD COLUMN child INTEGER NOT NULL DEFAULT 0")
         for table, name, kind in (("users", "prefs", "TEXT NOT NULL DEFAULT '{}'"), ("users", "number", "TEXT NOT NULL DEFAULT ''"),
                                   ("phones", "low", "INTEGER NOT NULL DEFAULT 0"), ("phones", "quiet", "INTEGER NOT NULL DEFAULT 0"),
+                                  # An admin asked for an update (when, and when an older app was told), and what the phone says about it.
+                                  ("phones", "up_ask", "INTEGER"), ("phones", "up_told", "INTEGER"),
+                                  ("phones", "up_state", "TEXT"), ("phones", "up_note", "TEXT"), ("phones", "up_at", "INTEGER"),
                                   ("sos", "reason", "TEXT NOT NULL DEFAULT 'help'")):
             if name not in columns(table):
                 self.c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")

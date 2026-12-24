@@ -18,14 +18,13 @@ object Access {
     fun battery(c: Context) = c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
     fun fullScreen(c: Context) = Build.VERSION.SDK_INT < 34 || c.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
     fun install(c: Context) = c.packageManager.canRequestPackageInstalls()
-    fun canText(c: Context) = c.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
     /** Has the person switched the sharing notification off? Only they can; Android doesn't let an app do it. */
     fun quiet(c: Context) = c.getSystemService(NotificationManager::class.java).getNotificationChannel(Notify.TRACKING)?.importance == NotificationManager.IMPORTANCE_NONE
 
-    /** Each thing on the setup list, and whether it is done. Features that someone turned off in Settings leave the list. */
-    private fun list(c: Context) = listOfNotNull(fineLocation(c), background(c), notifications(c), battery(c), fullScreen(c), install(c),
-        if (Engine.store.sms && canText(c)) Texting.allowed(c) else null, if (Engine.store.nav) Navigation.allowed(c) else null, if (Engine.store.hideNote) quiet(c) else null)
-    fun total(c: Context) = list(c).size
-    fun missing(c: Context) = list(c).count { !it }
+    /** What sharing, pings and calls for help can't work without, in the order it is asked. Everything else is optional and asked for only when it is used. */
+    enum class Step { LOCATION, NOTIFY, ALWAYS, BATTERY, SCREEN }
+    fun done(c: Context, s: Step) = when (s) { Step.LOCATION -> fineLocation(c); Step.NOTIFY -> notifications(c); Step.ALWAYS -> background(c); Step.BATTERY -> battery(c); Step.SCREEN -> fullScreen(c) }
+    fun next(c: Context) = Step.entries.firstOrNull { !done(c, it) }
+    fun missing(c: Context) = Step.entries.count { !done(c, it) }
     fun all(c: Context) = missing(c) == 0
 }

@@ -136,7 +136,7 @@ object Engine {
 
     fun heartbeat(interval: Long) = handler.post {
         if (store.paired) { keepCopy(); Updater.consider() }
-        pushSos(); Texting.check()
+        pushSos()
         if (SystemClock.elapsedRealtime() - lastUpload > interval * 3 / 2) upload()
     }
 
@@ -250,17 +250,9 @@ object Engine {
 
     // ------------------------------------------------------------ I need help
 
-    /** Who a text really went out to, for the help screen. */
-    @Volatile var textedTo: Set<String> = emptySet(); private set
-    fun texted(name: String, ok: Boolean) {
-        if (ok) textedTo = textedTo + name else store.sosTexted = textedTo.isNotEmpty() // nobody got it: try again
-        changed()
-    }
-
     fun callForHelp(reason: String = "help") {
         if (store.sosId == null) {
-            store.sosReason = reason; store.sosAt = System.currentTimeMillis(); store.sosTexted = false; store.sosTries = 0; textedTo = emptySet()
-            Texting.arm()
+            store.sosReason = reason; store.sosAt = System.currentTimeMillis()
             store.sosSent = false; store.sosEnding = false; store.sosId = UUID.randomUUID().toString() }
         changed()
         Net.cancelUploads() // an upload stuck on a bad connection must not hold this up
@@ -268,7 +260,7 @@ object Engine {
     }
 
     fun imSafe() {
-        Texting.safe(); store.sosEnding = true; changed()
+        store.sosEnding = true; changed()
         handler.post { pushSos() }
     }
 

@@ -37,14 +37,11 @@ class Store(ctx: Context) {
 
     var sosReason get() = str("sos_reason") ?: "help"; set(v) = put("sos_reason", v)
     var sosAt get() = p.getLong("sos_at", 0); set(v) = p.edit { putLong("sos_at", v) }
-    var sosTexted get() = p.getBoolean("sos_texted", false); set(v) = p.edit { putBoolean("sos_texted", v) }
-    var sosTries get() = p.getInt("sos_tries", 0); set(v) = p.edit { putInt("sos_tries", v) }
 
     /** Who to text, as the server last said. Kept here because the point is to work without it. */
     var contacts: JSONArray get() = JSONArray(str("contacts") ?: "[]"); set(v) = put("contacts", v.toString())
-    var sms get() = p.getBoolean("sms", true); set(v) = p.edit { putBoolean("sms", v) }
     var crash get() = p.getBoolean("crash", true); set(v) = p.edit { putBoolean("crash", v) }
-    var nav get() = p.getBoolean("nav", true); set(v) = p.edit { putBoolean("nav", v) }
+    var nav get() = p.getBoolean("nav", false); set(v) = p.edit { putBoolean("nav", v) }
     var hideNote get() = p.getBoolean("hide_note", true); set(v) = p.edit { putBoolean("hide_note", v) }
 
     /** Other people's calls for help that someone already silenced on this phone. */

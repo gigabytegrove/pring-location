@@ -35,6 +35,7 @@ class Place:
     lon: float
     radius: float
     icon: str = "star"
+    owner: int | None = None
 
 
 @dataclass

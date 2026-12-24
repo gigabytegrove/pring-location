@@ -485,7 +485,7 @@ function placesView() {
   return [h('.title', {}, h('h1', {}, 'Places'), h('button.primary', { onclick: () => { const c = visibleCenter(); startDraft({ name: '', lat: c.lat, lon: c.lng, radius: 100 }); } }, icon('plus'), 'Add a place')),
     S.places.length ? h('.people', {}, S.places.map(p => h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)),
       h('button.who', { onclick: () => look([p.lat, p.lon], 16), title: 'Show on the map' }, h('strong', {}, p.name), h('span.fresh', {}, `Within ${far(p.radius)}`), hereText(p)),
-      h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit')))))
+      (S.me.admin || p.owner === S.me.id) && h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit')))))
       : h('.empty', {}, placeIcon('home'), h('h2', {}, 'No places yet'), h('p.soft', {}, 'Add Home, School or Work so stops show by name, here and in Home Assistant.'))];
 }
 function hereText(p) { const n = S.people.filter(x => x.spot?.place_id === p.id).map(x => x.name); return n.length ? h('span.where', {}, `${n.join(', ')} here now`) : null; }

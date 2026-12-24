@@ -111,6 +111,11 @@ class DB:
             for pid, name in self.c.execute("SELECT id,name FROM places").fetchall():
                 self.c.execute("UPDATE places SET icon=? WHERE id=?", (guess_icon(name), pid))
 
+        if "owner" not in columns("places"):
+            self.c.execute("ALTER TABLE places ADD COLUMN owner INTEGER REFERENCES users(id) ON DELETE SET NULL")
+            # Who made the older ones wasn't recorded, so they belong to the first admin.
+            self.c.execute("UPDATE places SET owner=(SELECT MIN(id) FROM users WHERE admin=1)")
+
     @contextmanager
     def tx(self):
         with self.lock:

@@ -205,6 +205,8 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 
 **Renaming.** Set `PRING_NAME`, then rebuild both the server and the APK. Phones and data carry over.
 
+**Sounds.** Under **Settings, Sounds** in the app, choose a sound for each kind of alert: ping, ring on silent, find my phone, messages, arrivals and trips, warnings, calls for help, and the crash check. Use one of Pring's 12 or any ringtone on the phone. Each phone has its own choices. The four that ring in a loop at alarm volume can't be made silent.
+
 **The "Sharing your location" notification.** Android requires one while an app shares location in the background, and only you can hide it: tap the notification and turn off the switch. Sharing keeps working. On Android 13 and newer you can also just swipe it away, until the phone restarts or the app updates.
 
 ## Know the limits

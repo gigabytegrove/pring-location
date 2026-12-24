@@ -112,7 +112,7 @@ object Crash {
     fun suspected() { main.post {
         if (until != 0L || Engine.store.sosId != null) return@post
         until = SystemClock.elapsedRealtime() + SECONDS * 1000L
-        Notify.crash(); Siren.start(Engine.ctx)
+        Notify.crash(); Siren.start(Engine.ctx, Tones.Kind.CRASH)
         main.postDelayed(send, SECONDS * 1000L)
     } }
     fun fine() { main.removeCallbacks(send); until = 0; Siren.stop(); Notify.crashOver() }

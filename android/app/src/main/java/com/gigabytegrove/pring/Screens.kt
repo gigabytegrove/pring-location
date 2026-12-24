@@ -71,6 +71,11 @@ class MainActivity : Screen() {
     private var page: JavaScriptReplyProxy? = null
     private var picking: ValueCallback<Array<Uri>>? = null
     private val pick = registerForActivityResult(PickVisualMedia()) { u -> picking?.onReceiveValue(if (u == null) null else arrayOf(u)); picking = null }
+    /** Android's own list of ringtones and alarms. What it answers with goes back to the page that asked. */
+    private var toned: ((Uri?) -> Unit)? = null
+    private val pickTone = registerForActivityResult(StartActivityForResult()) { r ->
+        @Suppress("DEPRECATION") toned?.invoke(r.data?.getParcelableExtra(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)); toned = null
+    }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -107,7 +112,7 @@ class MainActivity : Screen() {
     }
     override fun onStop() {
         super.onStop()
-        main.removeCallbacksAndMessages(RETRY); socket?.cancel(); socket = null; Engine.bridge.online = false
+        main.removeCallbacksAndMessages(RETRY); socket?.cancel(); socket = null; Engine.bridge.online = false; Tones.stopPreview()
         if (::b.isInitialized) io.execute { Engine.mirror.flush() }
         swap()
     }
@@ -140,12 +145,13 @@ class MainActivity : Screen() {
     private fun status() = JSONObject().put("server", Engine.store.server).put("version", Ui.name).put("text", TrackerService.statusText(this))
         .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null).put("updating", Updater.report())
         .put("nav", Engine.store.nav && Navigation.allowed(this)).put("widgets", android.appwidget.AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported)
-        .put("crash", Engine.store.crash).put("hide", Engine.store.hideNote).put("hide_ok", Access.quiet(this)).put("motion", Motion.possible(this))
+        .put("tones", true).put("crash", Engine.store.crash).put("hide", Engine.store.hideNote).put("hide_ok", Access.quiet(this)).put("motion", Motion.possible(this))
         .put("contacts", org.json.JSONArray(Texting.contacts().map { it.getString("name") }))
 
     private fun app(q: JSONObject) {
         val id = q.getInt("id"); val body = q.optJSONObject("body") ?: JSONObject(); val on = body.optBoolean("on")
         fun answer(data: JSONObject = JSONObject()) = tell(JSONObject().put("id", id).put("data", data))
+        fun fail(why: String) = tell(JSONObject().put("id", id).put("error", why))
         fun slowly(work: () -> JSONObject) { if (!io.isShutdown) io.execute {
             val r = try { JSONObject().put("id", id).put("data", work()) } catch (e: IOException) { JSONObject().put("id", id).put("error", if (e is HttpError) e.message else getString(R.string.no_server_now)) }
             main.post { tell(r) }
@@ -161,6 +167,22 @@ class MainActivity : Screen() {
             "clear-maps" -> slowly { Engine.tiles.clear(); JSONObject() }
             "permissions" -> { startActivity(Intent(this, PhoneActivity::class.java)); answer() }
             "sounds" -> { try { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) } catch (_: ActivityNotFoundException) { }; answer() }
+            "tones" -> slowly { Tones.list(this) }
+            "tone-play" -> { Tones.preview(this, body.optString("tone")); answer() }
+            "tone-stop" -> { Tones.stopPreview(); answer() }
+            "tone-set" -> { val k = Tones.kind(body.optString("kind")); slowly { if (k == null) throw HttpError(0, getString(R.string.t_bad)); try { Tones.set(this, k, body.optString("tone")) } catch (_: IllegalArgumentException) { throw HttpError(0, getString(R.string.t_bad)) }; Tones.list(this) } }
+            "tone-pick" -> {
+                val k = Tones.kind(body.optString("kind")); if (k == null) { fail(getString(R.string.t_bad)); return }
+                Tones.stopPreview(); val now = Tones.current(this, k)
+                toned = { u -> slowly {
+                    if (u != null) { if (k.channel == null && !Tones.playable(this, u.toString())) throw HttpError(0, getString(R.string.t_locked)); Tones.set(this, k, u.toString()) }
+                    Tones.list(this)
+                } }
+                try { pickTone.launch(Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_ALL)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TITLE, getString(k.title)).putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                    .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, false).putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, now.takeIf { it.startsWith("content://") }?.toUri())) }
+                catch (_: ActivityNotFoundException) { toned = null; fail(getString(R.string.t_no_picker)) }
+            }
             "crash" -> { Engine.store.crash = on; answer() }
             "navigation" -> { Engine.store.nav = on; val ask = on && !Navigation.allowed(this); if (ask) navigationSettings(); answer(JSONObject().put("settings", ask)) }
             "hide" -> { Engine.store.hideNote = on; val ask = on != Access.quiet(this); if (ask) try { startActivity(Notify.trackingSettings(this)) } catch (_: ActivityNotFoundException) { }; answer(JSONObject().put("settings", ask)) }
@@ -174,7 +196,7 @@ class MainActivity : Screen() {
             }
             "background" -> { moveTaskToBack(true); answer() }
             "disconnect" -> { answer(); Engine.unpair() }
-            else -> tell(JSONObject().put("id", id).put("error", "This app version doesn't know that setting"))
+            else -> fail("This app version doesn't know that setting")
         }
     }
 

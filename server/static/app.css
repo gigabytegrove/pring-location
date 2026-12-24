@@ -64,7 +64,15 @@ form{display:grid;gap:1rem}
 .zoom{display:grid;border-radius:12px;box-shadow:var(--lift)}.zoom button{box-shadow:none;border-radius:12px 12px 0 0}.zoom button+button{border-radius:0 0 12px 12px;border-top:1px solid var(--line)}
 .minus{width:14px;height:2px;border-radius:2px;background:currentColor}
 
-.sosbtn{position:absolute;z-index:2;right:calc(var(--gap) + 60px);top:calc(var(--gap) + 12px);background:#CF2438;border-color:#CF2438;color:#fff;box-shadow:var(--lift);min-height:48px;padding-inline:1.2rem;font-size:1.0625rem}.sosbtn:hover{background:#A81A2B;border-color:#A81A2B}
+.tools .sosbtn{font:700 .875rem/1 var(--round);color:#CF2438;background:#fff;margin-top:6px}.tools .sosbtn:hover{background:#FBE3E6}
+.hold{position:relative;overflow:hidden;min-height:64px;background:#CF2438;border-color:#CF2438;color:#fff;font-size:1.125rem;touch-action:none;user-select:none;-webkit-user-select:none}.hold:hover{background:#CF2438;border-color:#CF2438}
+.hold::before{content:"";position:absolute;inset:0;background:#7A0F1D;transform:scaleX(0);transform-origin:0 50%;transition:transform .2s}.hold.holding::before{transform:scaleX(1);transition:transform 2s linear}.hold span{position:relative}
+.solid{width:100%;height:100%;display:grid;place-items:center;background:var(--c);color:#fff;font:600 1.375rem/1 var(--round)}.solid .glyph{width:52%;height:52%}img.face{object-fit:cover}
+.dot.huge{width:200px;height:200px;margin:auto}.dot.huge .solid{font-size:5rem}.dot.huge.none{color:var(--c)}.dot.none .icon{width:72px;height:72px;stroke-width:1.5}.dot canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+.cropper{display:grid;gap:.7rem}.cropper small{text-align:center}
+.tabs{display:flex;background:var(--ground);border-radius:99px;padding:4px}.tab{flex:1;border:0;background:none;padding:.3rem .2rem;min-height:40px;font-size:.9375rem;color:var(--soft)}.tab[aria-pressed=true]{background:var(--card);color:var(--blue);box-shadow:0 1px 3px #24305e2e}
+.searchbox{display:flex;gap:.5rem}.searchbox button{flex:none;width:52px;padding:0}.finder{gap:.5rem}
+.found{display:grid;gap:2px}.found button{display:flex;justify-content:flex-start;text-align:left;border-color:transparent;border-radius:14px;padding:.5rem .6rem;gap:.7rem}.found .glyph{color:var(--grass)}.found strong{display:block}.picked{display:flex;gap:.5rem;align-items:center;font-weight:700;color:var(--grass)}
 .faces{display:grid;grid-template-columns:repeat(auto-fill,minmax(66px,1fr));gap:6px}.faceopt{padding:0;border:0;background:none;min-height:66px}
 .faceopt[aria-pressed=true]{background:var(--wash);border-radius:18px;box-shadow:inset 0 0 0 3px var(--c)}
 .looks{display:grid;gap:.9rem}.swatches{display:flex;gap:4px;flex-wrap:wrap}.swatch{width:44px;min-height:44px;height:44px;padding:0;border:0;background:none}.swatch::before{content:"";width:30px;height:30px;border-radius:50%;background:var(--s)}.swatch[aria-pressed=true]::before{box-shadow:0 0 0 3px var(--card),0 0 0 6px var(--ink)}
@@ -178,7 +186,7 @@ dialog[open]{animation:rise .18s ease-out}@keyframes rise{from{opacity:0;transfo
 dialog .row{justify-content:flex-end}dialog .risky{justify-content:flex-start}
 .pair{display:grid;gap:1rem}
 .qr{width:min(250px,66vw);border-radius:16px;margin:auto;display:block;background:#fff;border:1px solid var(--line)}
-.codes{display:grid;grid-template-columns:auto 1fr;gap:.5rem 1rem;align-items:baseline;background:var(--ground);border-radius:14px;padding:.8rem 1rem}.codes dt{color:var(--soft)}
+.codes{display:grid;grid-template-columns:auto 1fr;gap:.5rem 1rem;align-items:baseline;background:var(--ground);border-radius:14px;padding:.8rem 1rem}.codes dt{color:var(--soft)}.codes dd{font-weight:700;overflow-wrap:anywhere}.codes a{color:var(--blue)}
 code{font:700 1.0625rem ui-monospace,monospace;overflow-wrap:anywhere}
 
 /* sign-in, setup and phone connection */
@@ -198,7 +206,10 @@ code{font:700 1.0625rem ui-monospace,monospace;overflow-wrap:anywhere}
   .now-line{flex-wrap:wrap}.ribbon output{flex:1 0 100%}.now-line .chip{flex:1}label.chip input{flex:1;min-width:0}
   .field{grid-template-columns:1fr}.settings .person{grid-template-columns:auto 1fr}.settings .person>.row,.settings .person>button{grid-column:2;justify-self:start}
   .sosbar{padding:.7rem .9rem}.sosbar .row{width:100%}.sosbar .row button{flex:1;padding-inline:.5rem}
-  .tools{right:10px;top:26px}.sosbtn{right:auto;left:10px;top:12px}
+  .tools{right:10px;top:26px}
   .family{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;margin:0 -12px;padding:0 12px;scroll-padding:12px;scrollbar-width:none}.member{flex:0 0 min(310px,86%);scroll-snap-align:start;display:flex;flex-direction:column;justify-content:space-between}
 }
-@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.pin.rings::before{transform:scale(1.4)}.pin.rings::after{display:none}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.hold.holding::before{transition:transform 2s linear!important}.pin.rings::before{transform:scale(1.4)}.pin.rings::after{display:none}}
+.pin img.face{width:100%!important;height:100%!important;max-width:none!important}
+.found .fresh{font-weight:400}
+@media (max-height:760px){.dot.huge{width:140px;height:140px}.dot.huge .solid{font-size:3.5rem}}

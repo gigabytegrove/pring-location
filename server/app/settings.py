@@ -20,6 +20,9 @@ TILE_URL = env("PRING_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png
 TILE_ATTRIBUTION = env("PRING_TILE_ATTRIBUTION", "© OpenStreetMap contributors")
 TILE_CACHE_DAYS = int(env("PRING_TILE_CACHE_DAYS", "30"))
 
+# Address search. Any Nominatim-compatible server; "off" removes the search box.
+GEOCODER_URL = env("PRING_GEOCODER_URL", "https://nominatim.openstreetmap.org").rstrip("/")
+
 
 class Config(BaseModel):
     """Phones receive changes to these immediately; no app update or restart needed."""

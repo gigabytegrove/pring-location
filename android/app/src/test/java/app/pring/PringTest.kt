@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Looper
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
+import app.pring.databinding.DialogHelpBinding
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -138,6 +139,48 @@ class PringTest {
         s.sosId = "x"; assertEquals(5_000, p.interval(s, 999_000))
     }
 
+    private fun ask(path: String, method: String = "GET") = Engine.bridge.handle(JSONObject().put("id", 1).put("path", path).put("method", method))
+
+    @Test fun mapOpensFromThePhoneWhenTheServerIsGone() {
+        val now = System.currentTimeMillis()
+        val people = """[{"id":2,"name":"Sam","avatar":"fox","spot":null,"fix":null},{"id":3,"name":"Dana","avatar":"cat","spot":null,"fix":null}]"""
+        Engine.mirror.setState(JSONObject("""{"type":"state","now":$now,"people":$people,"places":[],"sos":[],"config":{}}"""))
+        Engine.mirror.apply(JSONObject("""{"type":"person","person":{"id":3,"name":"Dana B","avatar":"cat"}}"""))
+        Engine.mirror.flush()
+        Engine.mirror.save("last-2", JSONObject("""{"points":[[1000,40.0,-75.0,5,0]],"segments":[]}"""))
+        online = false
+        Engine.onFix(fix(now - 60_000, 40.5)); settle()
+        val s = ask("state")
+        assertTrue(s.getLong("saved") >= now); assertEquals("Dana B", s.getJSONObject("data").getJSONArray("people").getJSONObject(1).getString("name"))
+        assertEquals("Dana B", Mirror(app).state()!!.getJSONArray("people").getJSONObject(1).getString("name")) // survives a restart
+        val h = ask("people/2/history?start=${now - 86_400_000}&end=$now")
+        val pts = h.getJSONObject("data").getJSONArray("points")
+        assertEquals(2, pts.length()); assertEquals(40.5, pts.getJSONArray(1).getDouble(1), 0.0) // my own unsent position is included
+        assertTrue(ask("people/3/history?start=5&end=9").getString("error").isNotEmpty())
+        assertTrue(ask("people/3/ping", "POST").getString("error").isNotEmpty())
+        val me = Engine.bridge.me(Engine.lastFix)!!
+        assertEquals("Sam", me.getString("name")); assertEquals(40.5, me.getJSONObject("fix").getDouble("lat"), 0.0)
+    }
+
+    @Test fun mapSquaresAreKeptAndEnlarged() {
+        val t = Tiles(app); t.clear()
+        val png = java.io.ByteArrayOutputStream().also { Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        assertArrayEquals(png, t.get(10, 300, 400, true) { png })
+        assertArrayEquals(png, t.get(10, 300, 400, false) { fail("already on the phone"); null })
+        assertNotNull(t.get(12, 1201, 1602, false) { null })
+        assertNull(t.get(12, 5, 5, false) { null })
+    }
+
+    @Test fun helpNeedsALongHold() {
+        val a = Robolectric.buildActivity(PairActivity::class.java).setup().get(); a.setTheme(R.style.Pring)
+        var n = 0; val b = HoldButton(a, null).apply { onHeld = { n++ } }
+        a.setContentView(b); val l = shadowOf(Looper.getMainLooper()); l.idle()
+        fun touch(what: Int) = b.dispatchTouchEvent(android.view.MotionEvent.obtain(0, 0, what, 5f, 5f, 0))
+        fun wait(ms: Long) { l.idleFor(java.time.Duration.ofMillis(ms)); b.draw(Canvas(Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888))); l.idle() }
+        touch(0); wait(900); touch(1); wait(3000); b.performClick(); assertEquals(0, n)
+        touch(0); wait(2100); assertEquals(1, n)
+    }
+
     @Test fun screensDraw() {
         val out = File("build/screens").apply { mkdirs() }
         fun shot(name: String, a: android.app.Activity) {
@@ -150,6 +193,8 @@ class PringTest {
         shot("pair", Robolectric.buildActivity(PairActivity::class.java, Intent(Intent.ACTION_VIEW, Uri.parse("pring://pair?server=http%3A%2F%2F192.168.1.5%3A8420&code=ABCD-EFGH-JKLM"))).setup().get())
         shot("phone", Robolectric.buildActivity(PhoneActivity::class.java).setup().get())
         shot("main", Robolectric.buildActivity(MainActivity::class.java).setup().get())
+        val v = DialogHelpBinding.inflate(Robolectric.buildActivity(MainActivity::class.java).setup().get().layoutInflater)
+        assertNotNull(v.hold)
         Engine.callForHelp(); settle()
         shot("sos", Robolectric.buildActivity(SosActivity::class.java).setup().get())
         active = JSONArray().put(alert("a2", 9, "Lee")).put(Engine.mySos); Engine.onFix(fix(1, 40.0)); settle()

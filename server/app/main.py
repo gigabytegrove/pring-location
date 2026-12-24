@@ -1,4 +1,7 @@
 import asyncio
+import base64
+import binascii
+import hashlib
 import json
 import logging
 import re
@@ -21,7 +24,7 @@ from . import VERSION, settings
 from .db import AVATARS, COLORS, DB, check_password, digest, guess_icon, hash_password, now_ms
 from .hub import Client, Hub
 from .settings import Config
-from .tracking import Fix, Place, StayTracker, locate, timeline
+from .tracking import Fix, Place, StayTracker, distance_m, locate, timeline
 
 log = logging.getLogger("pring")
 STATIC = Path(__file__).parent.parent / "static"
@@ -89,7 +92,9 @@ async def headers(request: Request, call_next):
         "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
-    if request.url.path.startswith("/api/"):
+    if re.fullmatch(r"/api/people/\d+/photo/\w+", request.url.path) and r.status_code == 200:
+        r.headers["Cache-Control"] = "private, max-age=31536000, immutable"  # a new photo gets a new address
+    elif request.url.path.startswith("/api/"):
         r.headers["Cache-Control"] = "no-store"
     elif "Cache-Control" not in r.headers:
         r.headers["Cache-Control"] = "no-cache"
@@ -250,7 +255,8 @@ def active_sos() -> list[dict]:
 
 
 def public_config(cfg: Config) -> dict:
-    return cfg.model_dump() | {"tile_attribution": settings.TILE_ATTRIBUTION, "app_name": settings.APP_NAME}
+    return cfg.model_dump() | {"tile_attribution": settings.TILE_ATTRIBUTION, "app_name": settings.APP_NAME,
+                               "place_search": settings.GEOCODER_URL.lower() != "off"}
 
 
 def full_state() -> dict:
@@ -311,7 +317,7 @@ def save_presence(uid, tracker: StayTracker, left, last_ts):
 
 Name = Field(min_length=1, max_length=40)
 Username = Field(min_length=2, max_length=40, pattern=r"^[A-Za-z0-9._@-]+$")
-Avatar = Field(None, pattern=r"^[a-z]{2,12}(-[1-5])?$")
+Avatar = Field(None, pattern=r"^[a-z]{2,12}(-[0-9a-z]{1,16})?$")
 Password = Field(min_length=10, max_length=200)
 
 
@@ -406,16 +412,56 @@ def change_password(b: PasswordChange, who: Who = Depends(person)):
 
 
 class Look(BaseModel):
-    avatar: str = Field(pattern=r"^[a-z]{2,12}(-[1-5])?$")
+    avatar: str = Field(pattern=r"^[a-z]{2,12}(-[0-9a-z]{1,16})?$")
     color: str = Field(pattern="^#[0-9A-Fa-f]{6}$")
 
 
 @app.put("/api/me/look")
 def change_look(b: Look, who: Who = Depends(person)):
     """Everyone may pick their own icon and color, from the phone or a browser."""
+    check_avatar(who.user_id, b.avatar)
     db.run("UPDATE users SET avatar=?, color=? WHERE id=?", b.avatar, b.color, who.user_id)
     push_person(who.user_id)
     return {"ok": True}
+
+
+def check_avatar(uid: int, avatar: str | None):
+    """"photo-..." must name the photo this person really has."""
+    if avatar and avatar.startswith("photo") and not db.one(
+            "SELECT 1 FROM photos WHERE user_id=? AND 'photo-'||version=?", uid, avatar):
+        raise HTTPException(400, "Upload the photo first")
+
+
+class Photo(BaseModel):
+    jpeg: str = Field(max_length=700_000)  # base64
+
+
+@app.put("/api/people/{uid}/photo")
+def set_photo(uid: int, b: Photo, who: Who = Depends(person)):
+    """The browser or phone crops and shrinks the picture first, which also drops hidden data such as where it was taken."""
+    if not (who.admin or who.user_id == uid):
+        raise HTTPException(403, "You can only change your own photo")
+    need_person(uid)
+    try:
+        raw = base64.b64decode(b.jpeg, validate=True)
+    except binascii.Error:
+        raise HTTPException(400, "That photo could not be read")
+    if not (raw.startswith(b"\xff\xd8\xff") and raw.rstrip(b"\0").endswith(b"\xff\xd9")):
+        raise HTTPException(400, "The photo must be a JPEG")
+    version = hashlib.sha256(raw).hexdigest()[:12]
+    with db.tx():
+        db.run("INSERT OR REPLACE INTO photos VALUES(?,?,?)", uid, version, raw)
+        db.run("UPDATE users SET avatar=? WHERE id=?", "photo-" + version, uid)
+    push_person(uid)
+    return {"avatar": "photo-" + version}
+
+
+@app.get("/api/people/{uid}/photo/{version}")
+def get_photo(uid: int, version: str, who: Who = Depends(signed_in)):
+    p = db.one("SELECT jpeg FROM photos WHERE user_id=? AND version=?", uid, version)
+    if not p:
+        raise HTTPException(404, "No such photo")
+    return Response(p["jpeg"], media_type="image/jpeg")
 
 
 class CodeRequest(BaseModel):
@@ -623,6 +669,7 @@ def edit_person(uid: int, b: PersonIn, who: Who = Depends(admin)):
         raise HTTPException(400, "You can't remove your own admin rights")
     if b.username and db.one("SELECT 1 FROM users WHERE username=? AND id<>?", b.username, uid):
         raise HTTPException(409, "That username is taken")
+    check_avatar(uid, b.avatar)
     pw = hash_password(b.password) if b.password else (old["pw_hash"] if b.username else None)
     if (b.username and not pw) or (b.admin and not b.username):
         raise HTTPException(400, "Browser sign-in needs both a username and a password")
@@ -654,6 +701,17 @@ def disconnect_phone(uid: int, who: Who = Depends(admin)):
     return {"ok": True}
 
 
+@app.get("/api/server")
+def server_status(who: Who = Depends(admin)):
+    def size(folder: Path, pattern: str) -> int:
+        return sum(f.stat().st_size for f in folder.glob(pattern) if f.is_file())
+    apk = settings.APK_PATH
+    r = db.one("SELECT COUNT(*) n, MIN(ts) oldest FROM points")
+    return {"version": VERSION, "positions": r["n"], "oldest": r["oldest"], "database_bytes": size(settings.DATA_DIR, "pring.db*"),
+            "map_bytes": size(settings.DATA_DIR / "tiles", "*/*/*"), "apk_built": int(apk.stat().st_mtime * 1000) if apk.is_file() else None,
+            "public_url": settings.PUBLIC_URL or None}
+
+
 @app.get("/api/ha/connections")
 def ha_connections(who: Who = Depends(admin)):
     return db.all("SELECT hash AS id,label,created,last_used FROM tokens WHERE kind='ha' ORDER BY created")
@@ -674,6 +732,66 @@ class PlaceIn(BaseModel):
     lon: float = Field(ge=-180, le=180)
     radius: float = Field(100, ge=30, le=5000)
     icon: str | None = Field(None, pattern="^[a-z]{2,12}$")
+
+
+PLACE_KINDS = {  # OpenStreetMap types -> our icons
+    "school": "school", "university": "school", "college": "school", "kindergarten": "school", "library": "school",
+    "house": "home", "residential": "home", "apartments": "home", "office": "work", "industrial": "work",
+    "supermarket": "shop", "mall": "shop", "shop": "shop", "retail": "shop", "restaurant": "food", "cafe": "food",
+    "fast_food": "food", "pub": "food", "bar": "food", "fitness_centre": "gym", "sports_centre": "gym", "stadium": "gym",
+    "pitch": "gym", "park": "park", "playground": "park", "nature_reserve": "park", "beach": "park", "hospital": "doctor",
+    "clinic": "doctor", "doctors": "doctor", "dentist": "doctor", "pharmacy": "doctor", "place_of_worship": "church"}
+searches: dict[str, tuple[float, list]] = {}
+search_gate = asyncio.Lock()
+search_last = 0.0
+
+
+@app.get("/api/search")
+async def search(q: str, request: Request, lat: float | None = None, lon: float | None = None, who: Who = Depends(person)):
+    """Finds an address or place by name, once per press of Search. Nearby matches come first."""
+    global search_last
+    q = " ".join(q.split())[:200]
+    if len(q) < 3:
+        raise HTTPException(400, "Type at least three letters")
+    if settings.GEOCODER_URL.lower() == "off":
+        raise HTTPException(404, "Address search is turned off on this server")
+    params = {"q": q, "format": "jsonv2", "limit": 6, "addressdetails": 1}
+    if lat is not None and lon is not None and abs(lat) <= 85 and abs(lon) <= 180:
+        lat, lon = round(lat, 1), round(lon, 1)
+        params["viewbox"] = f"{lon - .7:.1f},{lat + .5:.1f},{lon + .7:.1f},{lat - .5:.1f}"
+    key = json.dumps([params, request.headers.get("accept-language", "")]).lower()
+    async with search_gate:  # the public service allows one search per second for the whole server
+        if (hit := searches.get(key)) and time.monotonic() - hit[0] < 86400:
+            return hit[1]
+        await asyncio.sleep(max(0, search_last + 1.1 - time.monotonic()))
+        try:
+            r = await request.app.state.http.get(settings.GEOCODER_URL + "/search", params=params, headers={
+                "Accept-Language": request.headers.get("accept-language", "en")})
+            r.raise_for_status()
+            found = [search_result(x) for x in r.json()]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            log.warning("Address search failed: %s", type(e).__name__)
+            raise HTTPException(502, "Address search isn't answering. Try again, or tap the map instead.")
+        finally:
+            search_last = time.monotonic()
+        if len(searches) > 500:
+            searches.clear()
+        searches[key] = (time.monotonic(), found)
+    return found
+
+
+def search_result(x: dict) -> dict:
+    a = x.get("address") or {}
+    street = " ".join(filter(None, (a.get("house_number"), a.get("road"))))
+    name = x.get("name") or street or x["display_name"].split(",")[0]
+    town = a.get("city") or a.get("town") or a.get("village") or a.get("hamlet") or a.get("county")
+    detail = ", ".join(dict.fromkeys(p for p in (street, town, a.get("state"), a.get("postcode")) if p and p != name))
+    south, north, west, east = map(float, x["boundingbox"])
+    lat, lon = float(x["lat"]), float(x["lon"])
+    reach = max(distance_m(south, lon, north, lon), distance_m(lat, west, lat, east)) / 2
+    icon = PLACE_KINDS.get(x.get("type", "")) or ("shop" if x.get("category") == "shop" else "work" if x.get("category") == "office" else None)
+    return {"name": name[:40], "detail": detail or x["display_name"], "lat": lat, "lon": lon,
+            "radius": round(min(500, max(80, reach * 1.1)) / 10) * 10, "icon": icon}
 
 
 def places_changed():
@@ -822,18 +940,21 @@ async def ws(sock: WebSocket):
         await sock.accept()
         return await sock.close(4401)
     await sock.accept()
-    c = Client(who.user_id, who.kind, who.token)
+    view = who.kind != "device" or sock.query_params.get("view") == "1"
+    c = Client(who.user_id, who.kind, who.token, view)
     hub.clients.add(c)
 
     async def pump():
-        first = await asyncio.to_thread(phone_sync, who.user_id) | {"type": "sync"} if who.kind == "device" \
+        first = await asyncio.to_thread(phone_sync, who.user_id) | {"type": "sync"} if not view \
             else await asyncio.to_thread(full_state)
         await sock.send_json(first)
         while (msg := await c.queue.get()) is not None:
             # Phones only need commands; positions would just wake their radio.
-            if who.kind == "device" and msg["type"] not in ("ping", "sos", "state"):
+            if view and msg["type"] == "ping":
+                continue  # the phone's command socket handles ringing
+            if not view and msg["type"] not in ("ping", "sos", "state"):
                 continue
-            if who.kind == "device" and msg["type"] == "state":
+            if not view and msg["type"] == "state":
                 msg = await asyncio.to_thread(phone_sync, who.user_id) | {"type": "sync"}
             await sock.send_json(msg)
         still_valid = await asyncio.to_thread(resolve, token)
@@ -895,6 +1016,7 @@ def apk():
 
 
 @app.get("/")
+@app.get("/manage")
 @app.get("/pair")
 def page():
     return HTMLResponse((STATIC / "index.html").read_text("utf-8").replace("{{name}}", settings.APP_NAME))

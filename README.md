@@ -8,12 +8,14 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 
 (Sample data.)
 
-- **Family icons:** everyone picks a face or an animal and a color, and places get icons too
+- **Family icons:** upload a photo, or use initials, a symbol or a drawn character. Places get icons too
+- **Places by search:** find an address or a place by name, or tap the map
+- **Works offline:** the app opens with no connection and shows the last known positions, saved days and any map area you've looked at
 - **Live map** with who is where, how long they have been there, speed, battery and accuracy
 - **Last 24 hours** of movement on the map, with a timeline of stops, durations and trips
 - **Any moment:** drag the time bar, or pick a date and time, to see where someone was
 - **Ping:** a button on every family member's card. It rings a person's phone, fetches a fresh location, and shows when they answer
-- **Call for help:** one button, one confirmation, in the app and in the browser. Sounds an alarm on every other phone, even on silent, until someone reacts
+- **Call for help:** a small SOS button, then one confirmation you hold for two seconds. In the app and in the browser. Sounds an alarm on every other phone, even on silent, until someone reacts
 - **15-second updates,** changed on the server and applied to phones within moments
 
 ## Install
@@ -39,6 +41,20 @@ The app builds on x86-64 Linux; Google does not publish the Android build tools 
 Phones need to reach the server wherever they are. Use a VPN such as Tailscale or WireGuard, or an HTTPS reverse proxy. The app refuses plain `http://` for anything except private network addresses.
 
 For a reverse proxy, set `PRING_PUBLIC_URL=https://pring.example.com` and put the proxy's address in `PRING_TRUSTED_PROXIES`. WebSockets must be enabled (in Nginx Proxy Manager, the **Websockets Support** switch).
+
+## Managing it
+
+Open `http://your-server:8420/manage` for people, phones, tracking, Home Assistant, server status and passwords. It is part of the same container; there is nothing else to install. Only admins who sign in with a password can change settings.
+
+## What works offline
+
+The app's interface is built into the app. The phone keeps its own copy of the data, so without a connection you still get:
+
+- everyone's last known position, and your own live from the phone's GPS
+- the past day for each person, refreshed hourly on Wi-Fi, plus other days you have opened
+- map areas you have already looked at, at that zoom or closer (up to 300 MB)
+
+Your positions are stored and sent when the connection returns. Pings and calls for help need the server; the app says so when one hasn't been sent and keeps trying calls for help. OpenStreetMap's public map server [doesn't allow downloading whole areas](https://operations.osmfoundation.org/policies/tiles/) for offline use, so the app keeps only what you have viewed.
 
 ## Home Assistant
 
@@ -96,6 +112,8 @@ docker compose run --rm --build apk && docker compose up -d --build pring
 Existing data is upgraded on first start. Phones update by opening `https://your-server/download/pring.apk`. Raise `versionCode` in `android/app/build.gradle.kts` when you change the app.
 
 Back up `data/` (everything) and `signing/` (the app's signing key), with the server stopped. If you lose the key, phones must uninstall the app before they can install a new build.
+
+**Address search** uses OpenStreetMap's public Nominatim service by default. Your server sends the text you search for and the rough area of the map, never anyone's position or name. The service's [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows at most one search per second and forbids search-as-you-type and bulk lookups, so Pring searches only when you press Search, and remembers results for a day. To use your own Nominatim server or turn search off, set `PRING_GEOCODER_URL`.
 
 Map images come from OpenStreetMap through your server, which caches them. For heavy use, point `PRING_TILE_URL` at another provider.
 

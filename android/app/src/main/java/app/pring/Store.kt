@@ -55,6 +55,10 @@ class Queue(ctx: Context) : SQLiteOpenHelper(ctx, "queue.db", null, 1) {
         out to last
     }
 
+    fun since(ts: Long, until: Long): List<JSONObject> = readableDatabase.rawQuery("SELECT json FROM q WHERE ts > ? AND ts <= ? ORDER BY ts", arrayOf(ts.toString(), until.toString())).use {
+        buildList { while (it.moveToNext()) add(JSONObject(it.getString(0))) }
+    }
+
     fun removeThrough(ts: Long) { writableDatabase.delete("q", "ts <= ?", arrayOf(ts.toString())) }
     fun size() = android.database.DatabaseUtils.queryNumEntries(readableDatabase, "q")
     fun clear() { writableDatabase.delete("q", null, null) }

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="24dp" android:paddingTop="20dp" android:paddingBottom="8dp">
+<app.pring.HoldButton android:id="@+id/hold" android:layout_width="match_parent" android:layout_height="68dp" android:text="@string/hold_help" android:textSize="18sp" android:textStyle="bold" />
+</FrameLayout>

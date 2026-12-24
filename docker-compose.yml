@@ -12,6 +12,7 @@ services:
       PRING_TRUSTED_PROXIES: "${PRING_TRUSTED_PROXIES:-127.0.0.1}"
       PRING_TILE_URL: "${PRING_TILE_URL:-https://tile.openstreetmap.org/{z}/{x}/{y}.png}"
       PRING_TILE_ATTRIBUTION: "${PRING_TILE_ATTRIBUTION:-© OpenStreetMap contributors}"
+      PRING_GEOCODER_URL: "${PRING_GEOCODER_URL:-https://nominatim.openstreetmap.org}"
       PRING_TILE_CACHE_DAYS: "${PRING_TILE_CACHE_DAYS:-30}"
     volumes:
       - "${PRING_DATA_DIR:-./data}:/data"
@@ -24,7 +25,9 @@ services:
 
   # Builds the Android app:  docker compose run --rm --build apk
   apk:
-    build: ./android
+    build:
+      context: .
+      dockerfile: android/Dockerfile
     image: pring-apk-builder:local
     profiles: [build]
     environment:

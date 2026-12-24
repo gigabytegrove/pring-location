@@ -58,11 +58,11 @@ H = {"X-Pring": "1"}
 
 
 @contextmanager
-def socket(c, headers):
+def socket(c, headers, query=""):
     """The test client sometimes cancels its own task while closing; that is not a server error."""
     done = False
     try:
-        with c.websocket_connect("/api/ws", headers=headers) as ws:
+        with c.websocket_connect("/api/ws" + query, headers=headers) as ws:
             yield ws
             done = True
     except CancelledError:
@@ -187,3 +187,54 @@ def test_upgrade_from_1_0(tmp_path):
         assert [(u["color"], u["avatar"]) for u in d.all("SELECT * FROM users")] == [("#1769C7", "bear"), ("#123456", "bunny")]
         assert d.one("SELECT icon FROM places")["icon"] == "home"
         d.c.close()
+
+
+def test_photo(c):
+    import base64
+    jpg = b"\xff\xd8\xff" + b"x" * 50 + b"\xff\xd9"
+    put = lambda uid, raw, **k: c.put(f"/api/people/{uid}/photo", json={"jpeg": base64.b64encode(raw).decode()}, **k)
+    assert put(1, b"<svg onload=alert(1)>").status_code == 400
+    key = put(1, jpg).json()["avatar"]
+    assert c.get("/api/state").json()["people"][0]["avatar"] == key
+    r = c.get(f"/api/people/1/photo/{key[6:]}")
+    assert r.content == jpg and r.headers["content-type"] == "image/jpeg" and "immutable" in r.headers["cache-control"]
+    kid = c.post("/api/people", json={"name": "Sam"}).json()["id"]
+    sam = connect(c, kid)
+    assert put(1, jpg, headers=sam).status_code == 403 and put(kid, jpg, headers=sam).status_code == 200
+    assert c.put("/api/me/look", json={"avatar": "photo-ffffffffffff", "color": "#D6452F"}).status_code == 400
+    for a in ("initials", "sym-star", key):
+        assert c.put("/api/me/look", json={"avatar": a, "color": "#D6452F"}).status_code == 200
+
+
+def test_search(c, monkeypatch):
+    import httpx
+    asked = []
+
+    def answer(req):
+        asked.append(req)
+        return httpx.Response(200, json=[{"lat": "40", "lon": "-75", "name": "Elm School", "type": "school", "category": "amenity",
+            "display_name": "Elm School, 1 Elm St", "boundingbox": ["39.999", "40.001", "-75.001", "-74.999"],
+            "address": {"house_number": "1", "road": "Elm St", "town": "Elmville", "state": "Pennsylvania"}}])
+    main.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    for _ in range(2):  # the repeat comes from memory
+        r = c.get("/api/search", params={"q": "elm  school", "lat": 40.12345, "lon": -75.1}).json()
+    assert len(asked) == 1 and r[0]["icon"] == "school" and r[0]["detail"] == "1 Elm St, Elmville, Pennsylvania"
+    assert 80 <= r[0]["radius"] <= 150 and "40.12345" not in str(asked[0].url)
+    assert c.get("/api/search", params={"q": "ab"}).status_code == 400
+
+
+def test_phone_map_socket(c):
+    kid = c.post("/api/people", json={"name": "Sam"}).json()["id"]
+    sam = connect(c, kid)
+    with socket(c, sam, "?view=1") as v:
+        assert v.receive_json()["type"] == "state"
+        c.post(f"/api/people/{kid}/ping")
+        assert v.receive_json()["type"] == "ping_update"  # rings on the command socket, not here
+
+
+def test_manage(c, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "APK_PATH", tmp_path / "none.apk")
+    assert c.get("/manage").status_code == 200
+    s = c.get("/api/server").json()
+    assert s["positions"] == 0 and s["apk_built"] is None and s["database_bytes"] > 0
+    assert c.get("/api/server", headers=connect(c, 1)).status_code == 403

@@ -8,7 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends unzip curl && r
  && unzip -q /tmp/t.zip -d /tmp/t && mv /tmp/t/cmdline-tools $ANDROID_HOME/cmdline-tools/latest && rm -rf /tmp/t /tmp/t.zip \
  && yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null \
  && $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;35.0.0" "platform-tools" > /dev/null
-WORKDIR /src
-COPY . .
+WORKDIR /src/android
+COPY server/static /src/server/static
+COPY android .
 RUN chmod +x build-apk.sh gradlew
-ENTRYPOINT ["/src/build-apk.sh"]
+ENTRYPOINT ["/src/android/build-apk.sh"]

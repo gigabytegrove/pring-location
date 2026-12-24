@@ -28,8 +28,9 @@
     <string name="responding">I\'m responding</string>
     <string name="help_over">%1$s\'s call for help is over</string>
     <string name="help_over_by">Ended by %1$s</string>
-    <string name="no_server">Can\'t reach your server. Your location is saved and will be sent when it\'s back.</string>
-    <string name="retry">Try again</string>
+    <string name="sos">SOS</string>
+    <string name="hold_help">Hold to call for help</string>
+    <string name="old_webview">Update \"Android System WebView\" in the Play Store to see the map. Location sharing, pings and calls for help work without it.</string>
     <string name="pair_title">Connect this phone</string>
     <string name="pair_text">On your server\'s web page, open Settings and choose Connect phone. Scan the code with your camera, or type it here.</string>
     <string name="server_hint">Server address</string>

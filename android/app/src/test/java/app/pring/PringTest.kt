@@ -52,6 +52,7 @@ class PringTest {
                 val path = request.path!!; val body = request.body.readUtf8().let { if (it.startsWith("{")) JSONObject(it) else JSONObject() }
                 seen += path to body
                 val r = when {
+                    path == "/api/me" -> JSONObject().put("id", 2)
                     path == "/api/points" -> syncBody()
                     path == "/api/sos" -> alert(body.getString("id"), 2, "Sam")
                     path.endsWith("/reply") -> alert(path.split('/')[3], 9, "Lee")
@@ -190,6 +191,21 @@ class PringTest {
         Engine.store.updateTried = now; Engine.store.updateTries = 1; assertFalse(Updater.ready(now + 60_000, false)); assertTrue(Updater.ready(now + 3_700_000, false))
         Engine.store.config = config().put("auto_update", false); assertFalse(Updater.ready(now + 3_700_000, false))
         Updater.offered(null)
+    }
+
+    @Test fun serverAddressCanChange() {
+        val here = Engine.store.server!!; val other = here.replace("localhost", "127.0.0.1")
+        assertNull(Net.problem(app, other, "t", 2)); assertNotNull(Net.problem(app, other, "t", 7)); assertNotNull(Net.problem(app, "http://127.0.0.1:1", "t", 2))
+        Engine.changeServer(other); settle()
+        assertEquals(other, Engine.store.server); assertEquals(1, count("/api/points")); assertTrue(Engine.store.paired)
+    }
+
+    @Test fun peopleWeMayNoLongerSeeLeaveThePhone() {
+        val m = Engine.mirror; val state = { ids: String -> JSONObject("""{"now":1,"people":[$ids],"places":[],"sos":[]}""") }
+        m.setState(state("""{"id":2},{"id":3}""")); m.save("last-3", JSONObject("{}")); m.save("day-3-99", JSONObject("{}")); m.save("last-2", JSONObject("{}"))
+        m.photo("people/3/photo/ab") { ByteArray(1) }
+        m.setState(state("""{"id":2}"""))
+        assertNull(m.load("last-3")); assertNull(m.load("day-3-99")); assertNull(m.photo("people/3/photo/ab") { null }); assertNotNull(m.load("last-2"))
     }
 
     @Test fun helpNeedsALongHold() {

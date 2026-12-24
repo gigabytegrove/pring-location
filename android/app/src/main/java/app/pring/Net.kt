@@ -55,7 +55,7 @@ object Net {
         if (!r.isSuccessful) throw HttpError(r.code, detail(r.body?.string()) ?: "The server answered with an error (${r.code})")
         r.body!!.bytes()
     }
-    private fun detail(text: String?) = try { JSONObject(text.orEmpty()).optString("detail").takeIf { it.isNotEmpty() && !it.startsWith("[") } } catch (_: JSONException) { null }
+    private fun detail(text: String?) = try { JSONObject(text.orEmpty()).let { j -> j.optJSONArray("detail")?.optJSONObject(0)?.optString("msg") ?: j.optString("detail") }.takeIf { it.isNotEmpty() } } catch (_: JSONException) { null }
 
     fun send(server: String, token: String?, method: String, path: String, body: JSONObject?): JSONObject {
         val req = request(server, token, path).method(method, (body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType())).build()
@@ -66,6 +66,12 @@ object Net {
             return json ?: throw IOException("That address isn't a Pring server")
         }
     }
+
+    /** Null when this address leads to the same server and still knows this phone; otherwise what is wrong with it. */
+    fun problem(c: android.content.Context, server: String, token: String?, person: Int): String? = try {
+        if (JSONObject(get(server, token, "me").decodeToString()).optInt("id") == person) null else c.getString(R.string.other_server, server)
+    } catch (e: HttpError) { c.getString(if (e.code == 401) R.string.other_server else R.string.not_pring, server) }
+    catch (_: IOException) { c.getString(R.string.no_server_at, server) } catch (_: JSONException) { c.getString(R.string.not_pring, server) }
 
     fun cancelUploads() = http.dispatcher.runningCalls().filter { it.request().url.encodedPath.endsWith("/points") }.forEach { it.cancel() }
 

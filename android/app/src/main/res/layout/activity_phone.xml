@@ -15,6 +15,7 @@
 </LinearLayout>
 <com.google.android.material.button.MaterialButton android:id="@+id/back" style="@style/Big"   android:layout_marginTop="18dp" />
 <TextView android:id="@+id/version" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:layout_marginTop="14dp" android:textSize="15sp" android:textColor="@color/soft" />
+<com.google.android.material.button.MaterialButton android:id="@+id/address" style="@style/Big.Quiet" android:text="@string/change_address" />
 <com.google.android.material.button.MaterialButton android:id="@+id/disconnect" style="@style/Big.Quiet" android:text="@string/disconnect_this"  android:textColor="@color/sos_text" />
 </LinearLayout>
 </ScrollView>

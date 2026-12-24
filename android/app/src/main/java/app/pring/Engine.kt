@@ -284,10 +284,13 @@ object Engine {
         asked = now
         val token = store.token
         kotlin.concurrent.thread(name = "pring-move") {
-            val same = try { JSONObject(Net.get(to, token, "me").decodeToString()).optInt("id") == store.personId } catch (_: IOException) { false } catch (_: org.json.JSONException) { false }
-            if (same) handler.post { if (store.server == from) { store.server = to; onConfig?.let { main.post(it) }; upload() } }
+            val same = Net.problem(ctx, to, token, store.personId) == null
+            if (same) handler.post { if (store.server == from) changeServer(to) }
         }
     }
+
+    /** The address was checked first; see Net.problem. */
+    fun changeServer(to: String) = handler.post { store.server = to; onConfig?.let { main.post(it) }; upload() }
 
     private fun disconnected() { forget(); Notify.attention(ctx.getString(R.string.was_disconnected)) }
 

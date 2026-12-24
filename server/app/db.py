@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS presence(
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS photos(
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, version TEXT NOT NULL, jpeg BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS sees(
+  viewer INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  allow INTEGER NOT NULL, PRIMARY KEY(viewer, target));
 CREATE TABLE IF NOT EXISTS places(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, radius REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS pings(
@@ -111,6 +115,11 @@ class DB:
             for pid, name in self.c.execute("SELECT id,name FROM places").fetchall():
                 self.c.execute("UPDATE places SET icon=? WHERE id=?", (guess_icon(name), pid))
 
+        if "role" not in columns("users"):
+            self.c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'family'")
+            self.c.execute("ALTER TABLE users ADD COLUMN child INTEGER NOT NULL DEFAULT 0")
+        if "friends" not in columns("places"):
+            self.c.execute("ALTER TABLE places ADD COLUMN friends INTEGER NOT NULL DEFAULT 0")
         if "owner" not in columns("places"):
             self.c.execute("ALTER TABLE places ADD COLUMN owner INTEGER REFERENCES users(id) ON DELETE SET NULL")
             # Who made the older ones wasn't recorded, so they belong to the first admin.

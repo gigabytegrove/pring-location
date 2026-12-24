@@ -22,7 +22,7 @@
     <string name="progress">%1$d of 6 allowed. Allow the rest so your family can always find you.</string>
     <string name="all_allowed">All set. Everything the app needs is allowed.</string>
     <string name="help_title">Call for help?</string>
-    <string name="help_message">This sounds an alarm on everyone\'s phone and shows them where you are. It does not contact emergency services.</string>
+    <string name="help_message">This sounds an alarm on the phones of everyone who can see you, and shows them where you are. It does not contact emergency services.</string>
     <string name="needs_help">%1$s needs help</string>
     <string name="needs_help_text">Tap to see where and respond</string>
     <string name="responding">I\'m responding</string>
@@ -35,7 +35,7 @@
     <string name="pair_text">On your server\'s web page, open Settings and choose Connect phone. Scan the code with your camera, or type it here.</string>
     <string name="server_hint">Server address</string>
     <string name="code_hint">Code</string>
-    <string name="pair_consent">Once connected, this phone shares its location with everyone on that server all the time, even when the app is closed. A notification stays visible while it does.</string>
+    <string name="pair_consent">Once connected, this phone shares its location with the people on that server that its admin allows, all the time, even when the app is closed. A notification stays visible while it does.</string>
     <string name="connect">Connect and share location</string>
     <string name="replaces">This phone is already connected as %1$s to %2$s. Connecting again replaces that.</string>
     <string name="bad_server">Check the server address. Outside your home network it must start with https://</string>
@@ -88,4 +88,8 @@
     <string name="you_responding">%1$s can see that you\'re responding.</string>
     <string name="others_responding">%1$s responding.</string>
     <string name="nobody_responding">Nobody is responding yet.</string>
+    <string name="change_address">Change server address</string>
+    <string name="change_address_text">Use this when your server moved or got a public address. You stay connected and keep everything.</string>
+    <string name="save">Save</string>
+    <string name="other_server">%1$s answers, but it isn\'t the server this phone is connected to.</string>
 </resources>

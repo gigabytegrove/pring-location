@@ -30,7 +30,12 @@ class Mirror(c: Context) {
         if (state == null) state = try { JSONObject(file("state.json").readText()) } catch (_: IOException) { null } catch (_: JSONException) { null }
         return state
     }
-    @Synchronized fun setState(s: JSONObject) { state = s; dirty = true; flush() }
+    @Synchronized fun setState(s: JSONObject) {
+        state = s; dirty = true; flush()
+        // Someone this person may no longer see leaves the phone completely, history and photo included.
+        val ids = HashSet<String>().apply { s.optJSONArray("people")?.each { add(it.getInt("id").toString()) } }
+        dir.listFiles()?.forEach { f -> Regex("^(?:last-|day-|photo-people)(\\d+)").find(f.name)?.let { if (it.groupValues[1] !in ids) f.delete() } }
+    }
 
     /** Folds one live message into the copy. */
     @Synchronized fun apply(m: JSONObject) {

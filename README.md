@@ -8,7 +8,8 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 
 (Sample data.)
 
-- **Family icons:** upload a photo, or use initials, a symbol or a drawn character. Places get icons too
+- **Family icons:** upload a photo, or choose from more than 320 people, animals, food, hobbies and symbols, plus initials. Places have over 100 icons of their own
+- **Friends:** invite someone outside the family and choose who they can see. Children stay hidden unless you allow it
 - **Places by search:** find an address or a place by name, or tap the map
 - **Works offline:** the app opens with no connection and shows the last known positions, saved days and any map area you've looked at
 - **Live map** with who is where, how long they have been there, speed, battery and accuracy
@@ -51,18 +52,31 @@ Phones need to reach the server wherever they are. Use a VPN such as Tailscale o
 | Access List | Publicly accessible. A password there blocks the phones; Pring has its own sign-in |
 | SSL | A certificate, with Force SSL on |
 
-Then set these in `.env` and run `docker compose up -d pring`:
+Then open `/manage`, and under **Server** enter `https://pring.gigabytegrove.net` as the address for phones and choose **Save and test**. It tells you if the proxy isn't passing live updates. Last, set the proxy's address in `.env` and run `docker compose up -d pring`:
 
 ```sh
-PRING_PUBLIC_URL=https://pring.gigabytegrove.net
 PRING_TRUSTED_PROXIES=192.168.1.20    # the proxy's address as Pring sees it; ranges such as 172.16.0.0/12 work too
 ```
 
-Phones that were connected through a home address switch to the public one by themselves once they can reach it. It has to work from inside your home network too.
+Phones that were connected through a home address switch to the public one by themselves once they can reach it. You can also do it by hand in the app, under the status line, **Change server address**. In Home Assistant, use **Reconfigure** on the Pring integration. It has to work from inside your home network too.
 
 ## Managing it
 
 Open `http://your-server:8420/manage` for people, phones, tracking, Home Assistant, server status and passwords. It is part of the same container; there is nothing else to install. Only admins who sign in with a password can change settings. Anyone can add a place, but only an admin or the person who added it can change or delete it.
+
+## Friends and children
+
+Under **Settings, Family**, mark children with **This is a child**, then use **Invite a friend**. You get a link that works once, for 7 days.
+
+| | Sees by default |
+| --- | --- |
+| Family | All family, and all friends (children don't see friends) |
+| Friend | Grown-up family only. Never children, never other friends |
+| Admin | Everyone |
+
+You can change who a friend sees at any time. Marking someone as a child hides them from every friend at once, even where you had allowed it. The server applies this to everything it sends: the map, history, photos, pings and calls for help. A child's call for help never reaches a friend unless you allowed that friend to see the child.
+
+Friends don't learn the names of your places. They see that someone has stopped, but not "Home" or "Sam's school", unless you tick **Friends can see this place**. Friends can't add places. Home Assistant sees everyone.
 
 ## What works offline
 
@@ -155,4 +169,4 @@ docker run --rm -v "$PWD:/w" -w /w python:3.13 \
 
 ## Third-party parts
 
-Leaflet (BSD-2-Clause) and the Fredoka and Nunito typefaces (SIL Open Font License) are included; their licenses are next to the files. Map data © OpenStreetMap contributors.
+Leaflet (BSD-2-Clause), Fluent Emoji (MIT), Phosphor Icons (MIT) and the Fredoka and Nunito typefaces (SIL Open Font License) are included; their licenses are next to the files. Map data © OpenStreetMap contributors.

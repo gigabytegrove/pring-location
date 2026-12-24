@@ -272,3 +272,87 @@ def test_members_change_only_their_own_places(c):
         assert c.delete(f"/api/places/{own}").status_code == 200
     assert c.put(f"/api/places/{home}", json=body, headers=mine).status_code == 200  # but its owner may edit from it
     assert [p["name"] for p in c.get("/api/state").json()["places"]] == ["Home"]
+
+
+def test_friends_and_children(c):
+    add = lambda **k: c.post("/api/people", json=k).json()["id"]
+    dana, sam = add(name="Dana"), add(name="Sam", child=True)
+    lee = add(name="Lee", role="friend")
+    kim = add(name="Kim", role="friend")
+    ph = {n: connect(c, i) for n, i in (("brad", 1), ("dana", dana), ("sam", sam), ("lee", lee), ("kim", kim))}
+    for name, lat in (("Home", 40), ("Cafe", 41)):
+        c.post("/api/places", json={"name": name, "lat": lat, "lon": -75, "radius": 100, "friends": name == "Cafe"})
+    now = int(time.time() * 1000)
+    at = lambda lat: {"points": [{"ts": now - 600_000 + i * 15_000, "lat": lat, "lon": -75, "acc": 5} for i in range(40)]}
+    for who in ph.values():
+        c.post("/api/points", json=at(40), headers=who)
+    sees = lambda n: {p["name"] for p in c.get("/api/state", headers=ph[n]).json()["people"]}
+    assert sees("dana") == {"Brad", "Dana", "Sam", "Lee", "Kim"}
+    assert sees("sam") == {"Brad", "Dana", "Sam"}
+    assert sees("lee") == {"Brad", "Dana", "Lee"}
+
+    # Every way of reaching a hidden child says "no such person".
+    now_q = {"start": now - 86_400_000, "end": now}
+    for r in (c.get(f"/api/people/{sam}/history", params=now_q, headers=ph["lee"]), c.get(f"/api/people/{sam}/at", params={"ts": now}, headers=ph["lee"]),
+              c.post(f"/api/people/{sam}/ping", headers=ph["lee"]), c.get(f"/api/people/{sam}/photo/x", headers=ph["lee"]),
+              c.get(f"/api/people/{kim}/history", params=now_q, headers=ph["lee"])):
+        assert r.status_code == 404 and r.json()["detail"] == "No such person"
+
+    # Friends see where someone is, but not what the family calls it.
+    st = c.get("/api/state", headers=ph["lee"]).json()
+    assert [p["name"] for p in st["places"]] == ["Cafe"] and st["role"] == "friend"
+    assert next(p for p in st["people"] if p["name"] == "Dana")["spot"]["name"] is None
+    assert "Home" not in c.get(f"/api/people/{dana}/history", params=now_q, headers=ph["lee"]).text
+    assert "Home" in c.get(f"/api/people/{dana}/history", params=now_q, headers=ph["sam"]).text
+    assert c.post("/api/places", json={"name": "x", "lat": 1, "lon": 1}, headers=ph["lee"]).status_code == 403
+
+    # Live messages follow the same rule.
+    with socket(c, ph["lee"], "?view=1") as w:
+        assert w.receive_json()["type"] == "state"
+        c.post("/api/points", json=at(40), headers=ph["sam"])
+        c.post("/api/points", json=at(40), headers=ph["kim"])
+        c.post("/api/points", json=at(40), headers=ph["dana"])
+        assert w.receive_json()["person"]["name"] == "Dana"
+
+    # A child's call for help reaches family only; a friend's reaches grown-ups, not the child or other friends.
+    a = c.post("/api/sos", json={"id": "a" * 16}, headers=ph["sam"]).json()
+    assert {p["user_id"] for p in a["people"]} == {1, dana}
+    assert c.post("/api/points", json={"points": []}, headers=ph["lee"]).json()["sos"] == []
+    assert c.post(f"/api/sos/{'a' * 16}/reply", json={"state": "delivered"}, headers=ph["lee"]).status_code == 404
+    b = c.post("/api/sos", json={"id": "b" * 16}, headers=ph["lee"]).json()
+    assert {p["user_id"] for p in b["people"]} == {1, dana}
+
+    # An admin can approve the child for one friend, and hide a grown-up; marking someone a child hides them again.
+    assert c.put(f"/api/people/{lee}", json={"name": "Lee", "role": "friend", "sees": [1, sam]}).status_code == 200
+    assert sees("lee") == {"Brad", "Sam", "Lee"} and sees("kim") == {"Brad", "Dana", "Kim"}
+    c.put(f"/api/people/{sam}", json={"name": "Sam", "child": False}); assert "Sam" in sees("kim")
+    c.put(f"/api/people/{sam}", json={"name": "Sam", "child": True}); assert sees("lee") == {"Brad", "Lee"}
+    assert c.put(f"/api/people/{lee}", json={"name": "Lee", "admin": True, "username": "lee", "password": "0123456789"}).status_code == 400
+    # An older management page that doesn't know about roles leaves them alone.
+    c.put(f"/api/people/{lee}", json={"name": "Lee B"}); assert sees("lee") == {"Brad", "Lee B"}
+
+
+def test_bad_readings_and_plain_errors(c):
+    me = connect(c, 1)
+    now = int(time.time() * 1000)
+    r = c.post("/api/points", json={"points": [{"ts": now, "lat": 999, "lon": 0}, {"ts": now - 5, "lat": 1, "lon": 1, "speed": -1}, {"ts": now - 9, "lat": 40, "lon": -75}]}, headers=me)
+    assert r.status_code == 200 and main.db.one("SELECT COUNT(*) n FROM points")["n"] == 1
+    r = c.get("/api/people/null/history", params={"start": 1, "end": 2})
+    assert r.status_code == 422 and r.json()["detail"].startswith("That wasn't accepted. uid:")
+
+
+def test_public_address(c, monkeypatch):
+    import httpx
+    real = {"server_id": c.get("/api/info").json()["server_id"]}
+    main.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(lambda q: httpx.Response(200, json=real if q.url.host == "pring.test" else {})))
+    put = lambda u: c.put("/api/server/public-url", json={"url": u})
+    r = put("other.test/").json()
+    assert not r["ok"] and "not this server" in r["message"]
+    r = put("pring.test").json()
+    assert r["url"] == "https://pring.test" and "live updates" in r["message"]
+    assert c.get("/api/state").json()["config"]["public_url"] == "https://pring.test"
+    assert c.post("/api/people/1/pair-code", json={"origin": "http://192.168.0.19:8420"}).json()["server"] == "https://pring.test"
+    assert put("https://x.test/path").status_code == 400
+    assert put("").json()["url"] is None
+    r = c.get("/api/server", headers={"X-Forwarded-Proto": "https"}).json()
+    assert r["untrusted_proxy"]

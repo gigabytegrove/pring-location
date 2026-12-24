@@ -98,7 +98,7 @@ button.person:hover{background:var(--wash)}
 .batt{display:inline-flex;gap:.4rem;align-items:center;font-size:.875rem;white-space:nowrap}
 .batt i{width:24px;height:12px;border:1.5px solid currentColor;border-radius:4px;padding:1.5px;position:relative;opacity:.85}
 .batt i::after{content:"";position:absolute;right:-4px;top:2.5px;width:2px;height:4px;background:currentColor;border-radius:0 2px 2px 0}
-.batt b{display:block;height:100%;border-radius:1px;background:currentColor}.batt .on b{background:var(--blue)}
+.batt b{display:block;height:100%;border-radius:1px;background:currentColor}.batt .on b{background:var(--grass)}.batt .bolt{width:15px;height:15px;margin-right:-.15rem;color:#C98A00}
 .batt.low{color:var(--sos);font-weight:700}
 .dot{width:56px;height:56px;border-radius:50%;background:color-mix(in srgb,var(--c,var(--blue)) 28%,#fff);box-shadow:inset 0 0 0 3px var(--c);overflow:hidden;position:relative;color:#fff;display:grid;place-items:center;font-weight:700;flex:none;letter-spacing:.01em}
 .face{width:100%;height:100%;display:block}.dot::after{content:"";position:absolute;inset:0;border-radius:50%;border:3px solid var(--c)}
@@ -214,3 +214,13 @@ code{font:700 1.0625rem ui-monospace,monospace;overflow-wrap:anywhere}
 .found .fresh{font-weight:400}
 @media (max-height:760px){.dot.huge{width:140px;height:140px}.dot.huge .solid{font-size:3.5rem}}
 label.check.field{grid-template-columns:auto 1fr;gap:.8rem}
+@media (prefers-color-scheme:dark){.batt .bolt{color:var(--sun)}}
+.picture{width:100%;height:100%;display:grid;place-items:center;background:color-mix(in srgb,var(--c,var(--blue)) 22%,#fff)}.picture .art{width:70%;height:70%}
+.library{max-height:min(300px,38dvh);overflow:auto;scrollbar-width:thin;padding:2px;overscroll-behavior:contain}.library h3{font:600 1rem var(--round);margin:.5rem 0 .3rem}.faces.many{grid-template-columns:repeat(auto-fill,minmax(60px,1fr));gap:4px}.faces.many .faceopt{min-height:60px}.faces.many .dot{width:50px;height:50px}
+.looks .tabs{overflow-x:auto;scrollbar-width:none}.looks .tab{flex:1 0 auto;padding-inline:.7rem}
+.placeicons{max-height:172px;overflow:auto;padding:3px;scrollbar-width:thin;overscroll-behavior:contain}
+.dot.tiny{width:34px;height:34px}.dot.tiny::after{border-width:2px}
+fieldset{border:1px solid var(--line);border-radius:16px;padding:.6rem .9rem .9rem;margin:0;display:grid;gap:.6rem}legend{font-weight:700;padding:0 .3rem}fieldset .check{grid-template-columns:auto auto 1fr}label.check small{display:block}
+summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center}summary::before{content:"+";width:1.2rem;font-size:1.25rem}details[open] summary::before{content:"\2212"}details .pair{padding-top:.4rem}
+.badge.friend{background:var(--sun);color:var(--on-sun)}.searchbox .wide{width:auto;padding-inline:1rem}
+.good{color:var(--grass);font-weight:700}.warn{background:color-mix(in srgb,var(--sun) 30%,var(--card));border-radius:12px;padding:.6rem .8rem}

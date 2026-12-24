@@ -36,6 +36,7 @@ class Place:
     radius: float
     icon: str = "star"
     owner: int | None = None
+    friends: int = 0
 
 
 @dataclass

@@ -99,6 +99,14 @@ async def test_everything(hass, server):
 
     await sock.send_json(server["state"] | {"people": [person(2, "Dana")]})  # Sam removed, Dana added
     await settle(hass, lambda: hass.states.get("sensor.dana_place") and not hass.states.get("sensor.sam_place"))
+    entry = r["result"]
+    f = await hass.config_entries.flow.async_init("pring", context={"source": config_entries.SOURCE_RECONFIGURE, "entry_id": entry.entry_id})
+    f = await hass.config_entries.flow.async_configure(f["flow_id"], {"url": "nonsense"})
+    assert f["errors"] == {"url": "invalid_url"}
+    f = await hass.config_entries.flow.async_configure(f["flow_id"], {"url": server["url"] + "manage"})
+    assert f["reason"] == "reconfigure_successful" and entry.data["url"] == server["url"].rstrip("/")
+    await settle(hass, lambda: len(server["sockets"]) > 1)
+    sock = server["sockets"][-1]
     await sock.close(code=4401)
     await settle(hass, lambda: hass.config_entries.flow.async_progress_by_handler("pring"))
     assert await hass.config_entries.async_unload(r["result"].entry_id)

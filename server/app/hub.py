@@ -26,6 +26,15 @@ class Hub:
             else:
                 c.queue.put_nowait(msg)
 
+    def viewers(self) -> set[int | None]:
+        """Whose screens are open right now. None is Home Assistant."""
+        return {c.user_id for c in self.clients.copy()}
+
+    def show(self, viewer: int | None, msg: dict):
+        """To one person's screens, already cut down to what they may see."""
+        if self.loop:
+            self.loop.call_soon_threadsafe(lambda: self._put([c for c in self.clients if c.user_id == viewer], msg))
+
     def send(self, msg: dict | None, *, user_id=None, kind=None, token=None):
         """Safe to call from any thread. No filters means everyone."""
         def go():

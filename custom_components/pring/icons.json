@@ -1,8 +1,56 @@
 {
   "entity": {
-    "sensor": {"place": {"default": "mdi:map-marker"}, "arrived": {"default": "mdi:map-marker-check"}, "time_there": {"default": "mdi:timer-sand"}},
-    "binary_sensor": {"sos": {"default": "mdi:shield-check", "state": {"on": "mdi:alarm-light"}}},
-    "button": {"ping": {"default": "mdi:bell-ring"}}
+    "sensor": {
+      "place": {
+        "default": "mdi:map-marker"
+      },
+      "arrived": {
+        "default": "mdi:map-marker-check"
+      },
+      "time_there": {
+        "default": "mdi:timer-sand"
+      },
+      "arriving": {
+        "default": "mdi:map-clock"
+      },
+      "destination": {
+        "default": "mdi:flag-checkered"
+      }
+    },
+    "binary_sensor": {
+      "sos": {
+        "default": "mdi:shield-check",
+        "state": {
+          "on": "mdi:alarm-light"
+        }
+      }
+    },
+    "button": {
+      "ping": {
+        "default": "mdi:bell-ring"
+      },
+      "ring": {
+        "default": "mdi:phone-ring"
+      }
+    },
+    "switch": {
+      "day_off": {
+        "default": "mdi:bed",
+        "state": {
+          "off": "mdi:bed-empty"
+        }
+      }
+    }
   },
-  "services": {"location_at": {"service": "mdi:map-clock"}}
+  "services": {
+    "location_at": {
+      "service": "mdi:map-clock"
+    },
+    "ring": {
+      "service": "mdi:phone-ring"
+    },
+    "send_message": {
+      "service": "mdi:message-text"
+    }
+  }
 }

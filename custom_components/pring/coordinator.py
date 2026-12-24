@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 from typing import Any
 
 import aiohttp
@@ -18,6 +19,7 @@ from .api import PringApi, PringAuthError, PringError
 from .const import DOMAIN, EVENT_ALERT, EVENT_PING, EVENT_PLACE, EVENT_SOS
 
 _LOGGER = logging.getLogger(__name__)
+ALERTS = ("low_battery", "quiet", "back", "location_off", "missing", "there", "checkin", "trip", "trip_end", "speed")
 type PringConfigEntry = ConfigEntry[PringCoordinator]
 
 
@@ -34,11 +36,12 @@ class PringCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def __init__(self, hass: HomeAssistant, entry: PringConfigEntry, api: PringApi) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN)
         self.api = api
+        self.key = secrets.token_urlsafe(16)  # lets the browser load pictures, which can't send a login
 
     @staticmethod
     def _shape(msg: dict[str, Any]) -> dict[str, Any]:
         return {"people": {p["id"]: p for p in msg["people"]}, "sos": {s["id"]: s for s in msg["sos"]},
-                "config": msg["config"], "version": msg["version"]}
+                "places": msg.get("places", []), "config": msg["config"], "version": msg["version"]}
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -100,9 +103,10 @@ class PringCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if known == bool(s["ended"]):  # newly raised, or newly ended; not a receipt update
                 self._sos_event(s, active=not s["ended"])
             self.async_set_updated_data({**old, "sos": active})
-        elif kind == "event" and msg["event"]["kind"] in ("low_battery", "quiet", "back", "location_off"):
+        elif kind == "event" and msg["event"]["kind"] in ALERTS:
             e = msg["event"]
-            self.hass.bus.async_fire(EVENT_ALERT, {"person": e["name"], "person_id": e["user_id"], "kind": e["kind"], "value": e["value"]})
+            self.hass.bus.async_fire(EVENT_ALERT, {"person": e["name"], "person_id": e["user_id"], "kind": e["kind"], "value": e["value"],
+                                                   "place": e.get("place") or e.get("note"), "message": e.get("note") if e["kind"] == "checkin" else None})
         elif kind == "ping_update" and msg["ping"]["answered"]:
             p = old["people"].get(msg["ping"]["to_user"], {})
             self.hass.bus.async_fire(EVENT_PING, {"person": p.get("name"), "person_id": msg["ping"]["to_user"],

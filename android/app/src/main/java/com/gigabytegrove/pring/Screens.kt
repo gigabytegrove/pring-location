@@ -1,4 +1,4 @@
-package app.pring
+package com.gigabytegrove.pring
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -33,7 +33,7 @@ import androidx.core.view.updatePadding
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import app.pring.databinding.*
+import com.gigabytegrove.pring.databinding.*
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -86,8 +86,15 @@ class MainActivity : Screen() {
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); handle(i) }
 
+    /** Where a notification or the widget wants to go, kept until the page is there to do it. */
+    private var opening: Any? = null
+    private fun go() { if (page != null && opening != null) { tell(JSONObject().put("open", opening)); opening = null } }
+
     private fun handle(i: Intent) {
         i.getStringExtra("ping")?.let { Notify.pingDone(it); Engine.answerPing(it); i.removeExtra("ping") }
+        i.getStringExtra("open")?.let { opening = it; i.removeExtra("open") }
+        if (i.hasExtra("person")) { opening = org.json.JSONArray().put("person").put(i.getIntExtra("person", 0)); i.removeExtra("person") }
+        go()
         if (i.action == ASK_HELP) { i.action = null; help() }
     }
 
@@ -135,6 +142,7 @@ class MainActivity : Screen() {
 
     private fun status() = JSONObject().put("server", Engine.store.server).put("version", BuildConfig.VERSION_NAME).put("text", TrackerService.statusText(this))
         .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null).put("updating", Updater.report())
+        .put("nav", Navigation.allowed(this)).put("widgets", android.appwidget.AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported)
         .put("crash", Engine.store.crash).put("sms", Texting.on(this)).put("motion", Motion.possible(this))
         .put("contacts", org.json.JSONArray(Texting.contacts().map { it.getString("name") }))
 
@@ -162,6 +170,9 @@ class MainActivity : Screen() {
                 Texting.allowed(this) -> { Engine.store.sms = true; answer(JSONObject().put("sms", true)) }
                 else -> { smsAsked = id; smsAsk.launch(Manifest.permission.SEND_SMS) }
             }
+            "navigation" -> { try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: ActivityNotFoundException) { }; answer(JSONObject().put("settings", on)) }
+            "widget" -> { android.appwidget.AppWidgetManager.getInstance(this).requestPinAppWidget(android.content.ComponentName(this, Widget::class.java), null, null); answer() }
+            "face" -> slowly { Engine.mirror.setFace(body.getInt("person"), android.util.Base64.decode(body.getString("png"), android.util.Base64.DEFAULT)); JSONObject() }
             "help" -> { help(); answer() }
             "update" -> {
                 val may = Access.install(this)
@@ -186,9 +197,11 @@ class MainActivity : Screen() {
             page = reply
             val q = JSONObject(m.data ?: return@addWebMessageListener)
             b.bar.isVisible = false // the page has its own header, with the same button
-            if (q.optBoolean("watch")) watch()
+            if (q.optBoolean("watch")) { watch(); go() }
             else if (q.optString("path").startsWith("app/")) app(q)
-            else if (!io.isShutdown) io.execute { val a = Engine.bridge.handle(q); main.post { tell(a) } }
+            else if (!io.isShutdown) io.execute {
+                if (q.optString("path") == "messages/seen") Notify.messagesRead()
+                val a = Engine.bridge.handle(q); main.post { tell(a) } }
         }
         b.web.webViewClient = object : WebViewClient() {
             override fun onRenderProcessGone(v: WebView, d: android.webkit.RenderProcessGoneDetail): Boolean { page = null; recreate(); return true }
@@ -261,7 +274,7 @@ class MainActivity : Screen() {
     } }
 
     companion object {
-        const val ASK_HELP = "app.pring.ASK_HELP"
+        const val ASK_HELP = "com.gigabytegrove.pring.ASK_HELP"
         private const val HOME = "https://appassets.androidplatform.net" // reserved by Google for pages inside apps; never on the internet
         private val RETRY = Any()
         private val TILE = Regex("/tiles/(\\d{1,2})/(\\d{1,7})/(\\d{1,7})\\.png")

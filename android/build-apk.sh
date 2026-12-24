@@ -25,10 +25,11 @@ CODE=$(( $(date +%s) / 60 ))
 LAST=$(old code); if [ "${LAST:-0}" -ge "$CODE" ]; then CODE=$((LAST + 1)); fi
 ./gradlew --no-daemon -Ppring.appName="${PRING_NAME:-Pring}" -Ppring.versionCode="$CODE" assembleRelease
 OUT=app/build/outputs/apk/release
+PACKAGE=$(sed -n 's/.*"applicationId": *"\([^"]*\)".*/\1/p' $OUT/output-metadata.json | head -1)
 NAME=$(sed -n 's/.*"versionName": *"\([^"]*\)".*/\1/p' $OUT/output-metadata.json | head -1)
 cp $OUT/app-release.apk /apk/pring.apk.new
-printf '{"code": %s, "name": "%s", "sha256": "%s", "size": %s, "source": "%s"}\n' "$CODE" "$NAME" \
-  "$(sha256sum /apk/pring.apk.new | cut -c1-64)" "$(wc -c < /apk/pring.apk.new | tr -d ' ')" "$SOURCE" > /apk/pring.json.new
+printf '{"code": %s, "name": "%s", "sha256": "%s", "size": %s, "package": "%s", "source": "%s"}\n' "$CODE" "$NAME" \
+  "$(sha256sum /apk/pring.apk.new | cut -c1-64)" "$(wc -c < /apk/pring.apk.new | tr -d ' ')" "$PACKAGE" "$SOURCE" > /apk/pring.json.new
 chmod 644 /apk/pring.apk.new /apk/pring.json.new
 mv /apk/pring.apk.new /apk/pring.apk && mv /apk/pring.json.new /apk/pring.json
 echo "Built $NAME ($CODE). Phones pick it up from your Pring server by themselves."

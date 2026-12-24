@@ -1,4 +1,4 @@
-package app.pring
+package com.gigabytegrove.pring
 
 import android.annotation.SuppressLint
 import android.content.Context

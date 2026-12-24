@@ -1,4 +1,4 @@
-package app.pring
+package com.gigabytegrove.pring
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver

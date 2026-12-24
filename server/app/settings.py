@@ -1,6 +1,7 @@
 """Environment settings (fixed at start) and tracking config (editable live in the web UI)."""
 import os
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
@@ -47,5 +48,7 @@ class Config(BaseModel):
     backup_hour: int = Field(3, ge=0, le=23)
     backup_keep: int = Field(14, ge=1, le=365)
     auto_update: bool = True  # phones install new versions of the app by themselves
+    quick_messages: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(
+        ["Pick me up", "Running late", "On my way", "Call me", "Yes", "No"], max_length=12)
     units: str = Field("imperial", pattern="^(imperial|metric)$")
     emergency_number: str = Field("911", pattern=r"^[0-9+*#]{0,15}$")

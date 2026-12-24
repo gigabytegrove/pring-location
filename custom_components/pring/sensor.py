@@ -35,6 +35,8 @@ SENSORS = (
     PringSensor(key="time_there", device_class=SensorDeviceClass.DURATION, native_unit_of_measurement=UnitOfTime.MINUTES,
                 state_class=SensorStateClass.MEASUREMENT, ticks=True,
                 value=lambda p: int((dt_util.utcnow() - s).total_seconds() // 60) if (s := since(p)) else None),
+    PringSensor(key="arriving", device_class=SensorDeviceClass.TIMESTAMP, value=lambda p: when((p.get("trip") or {}).get("eta"))),
+    PringSensor(key="destination", value=lambda p: (p.get("trip") or {}).get("name") or None),
     PringSensor(key="speed", device_class=SensorDeviceClass.SPEED, native_unit_of_measurement=UnitOfSpeed.METERS_PER_SECOND,
                 state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=0,
                 value=lambda p: (p.get("fix") or {}).get("speed")),

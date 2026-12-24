@@ -15,7 +15,8 @@ def person(uid=1, name="Sam", place="Home", mins=90):
     now = int(dt_util.utcnow().timestamp() * 1000)
     spot = {"kind": "place" if place else "moving", "place_id": 1 if place else None, "name": place, "since": now - mins * 60000 - 500}
     return {"id": uid, "name": name, "color": "#000000", "paired": True, "battery": 40, "charging": False, "gps": "ok",
-            "last_seen": now, "phone": "Pixel", "app_version": "1.0.0", "spot": spot,
+            "last_seen": now, "phone": "Pixel", "app_version": "1.0.0", "spot": spot, "face": "0123456789ab",
+            "trip": {"name": "Work", "eta": now + 600000, "eta_from": "navigation", "lat": 41.0, "lon": -75.0, "place_id": None},
             "fix": {"ts": now, "lat": 40.0, "lon": -75.0, "acc": 6.4, "alt": 1, "speed": 0.0, "bearing": 0}}
 
 
@@ -34,7 +35,21 @@ async def server(aiohttp_server, socket_enabled):
 
     async def ping(r):
         st["pings"].append(r.match_info["id"])
+        if r.can_read_body:
+            st["loud"] = await r.json()
         return web.json_response({})
+
+    async def message(r):
+        st["message"] = await r.json()
+        return web.json_response({})
+
+    async def off(r):
+        st["off"] = (r.match_info["id"], (await r.json())["until"])
+        return web.json_response({})
+
+    async def picture(r):
+        assert r.headers["Authorization"] == "Bearer t"
+        return web.Response(body=b"PNG" + r.path.encode(), content_type="image/png")
 
     async def at(r):
         t = int(r.query["ts"])
@@ -49,7 +64,8 @@ async def server(aiohttp_server, socket_enabled):
             pass
         return s
 
-    app.add_routes([web.post("/api/pair", pair), web.get("/api/state", state), web.post("/api/people/{id}/ping", ping),
+    app.add_routes([web.post("/api/messages", message), web.put("/api/people/{id}/off", off), web.get("/tiles/{z}/{x}/{y}", picture),
+                    web.get("/api/people/{id}/face/{key}", picture), web.post("/api/pair", pair), web.get("/api/state", state), web.post("/api/people/{id}/ping", ping),
                     web.get("/api/people/{id}/at", at), web.get("/api/ws", ws)])
     st["url"] = str((await aiohttp_server(app)).make_url("/"))
     return st
@@ -65,7 +81,7 @@ async def settle(hass, cond):
     raise AssertionError("Timed out")
 
 
-async def test_everything(hass, server):
+async def test_everything(hass, server, hass_client_no_auth, hass_ws_client):
     r = await hass.config_entries.flow.async_init("pring", context={"source": config_entries.SOURCE_USER})
     r = await hass.config_entries.flow.async_configure(r["flow_id"], {"url": server["url"], "code": "BAD"})
     assert r["errors"] == {"code": "invalid_code"}
@@ -80,7 +96,35 @@ async def test_everything(hass, server):
     assert val("binary_sensor.sam_call_for_help") == "off"
 
     await hass.services.async_call("button", "press", {"entity_id": "button.sam_ping"}, blocking=True)
-    assert server["pings"] == ["1"]
+    assert server["pings"] == ["1"] and "loud" not in server
+
+    assert val("sensor.sam_destination") == "Work" and val("sensor.sam_arrival_time") not in ("unknown", "unavailable")
+    await hass.services.async_call("button", "press", {"entity_id": "button.sam_ring_on_silent"}, blocking=True)
+    assert server["loud"] == {"loud": True, "message": ""}
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.sam_day_off"}, blocking=True)
+    assert server["off"] == ("1", "today")
+    sam = next(iter(dr.async_get(hass).devices.get_devices_for_config_entry_id(r["result"].entry_id))).id
+    await hass.services.async_call("pring", "ring", {"device_id": sam, "message": "Dinner"}, blocking=True)
+    assert server["loud"]["message"] == "Dinner"
+    await hass.services.async_call("pring", "send_message", {"message": "Garage is open"}, blocking=True)
+    assert server["message"] == {"to": None, "text": "Garage is open"}
+
+    # What the dashboard cards use.
+    page = await hass_ws_client(hass)
+    await page.send_json_auto_id({"type": "pring/subscribe"})
+    assert (await page.receive_json())["success"]
+    d = (await page.receive_json())["event"]["servers"][0]
+    assert d["people"][0]["name"] == "Sam" and d["ok"]
+    await page.send_json_auto_id({"type": "pring/ping", "server": d["id"], "person": 1, "loud": True})
+    assert (await page.receive_json())["success"] and server["pings"][-1] == "1"
+    http = await hass_client_no_auth()
+    pic = lambda path, key: http.get(f"/api/pring/{d['id']}/{path}?key={key}")
+    ok = await pic("tiles/10/300/400.png", d["key"])
+    assert ok.status == 200 and await ok.read() == b"PNG/tiles/10/300/400.png"
+    assert (await http.get(hass.states.get("device_tracker.sam").attributes["entity_picture"])).status == 200
+    for path, key in (("tiles/10/300/400.png", "wrong"), ("tiles/10/300/400.png", ""), ("state", d["key"]), ("tiles/../api/state", d["key"])):
+        assert (await pic(path, key)).status == 404
+    assert "pring-map-card" in await (await http.get("/pring_cards/pring-cards.js")).text()
 
     sock, sos, moved = server["sockets"][0], async_capture_events(hass, "pring_sos"), async_capture_events(hass, "pring_place_changed")
     alert = {"id": "a", "user_id": 1, "name": "Sam", "started": 1, "ended": None, "lat": 1, "lon": 2, "people": []}

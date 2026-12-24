@@ -171,6 +171,20 @@ class DB:
             # Who made the older ones wasn't recorded, so they belong to the first admin.
             self.c.execute("UPDATE places SET owner=(SELECT MIN(id) FROM users WHERE admin=1)")
 
+        # Since 1.6.1 things are on until someone turns them off. Places where someone already chose their alerts keep that choice.
+        if not self.c.execute("SELECT 1 FROM kv WHERE key='defaults_on'").fetchone():
+            self.c.execute("""INSERT OR IGNORE INTO watches SELECT DISTINCT w.viewer, u.id, w.place_id, 0, 0
+                              FROM watches w JOIN users u ON u.id<>w.viewer""")
+            if r := self.c.execute("SELECT value FROM kv WHERE key='config'").fetchone():
+                self.c.execute("UPDATE kv SET value=? WHERE key='config'", (json.dumps(json.loads(r[0]) | {"auto_addresses": True}),))
+            # Friends are now only connected to the people chosen for them. For friends from before, that is the first admin
+            # (who invites them is not on record), plus children an admin had approved by hand.
+            self.c.execute("DELETE FROM sees WHERE allow=0")
+            for a, b in (("a.id", "f.id"), ("f.id", "a.id")):
+                self.c.execute(f"""INSERT OR IGNORE INTO sees SELECT {a}, {b}, 1 FROM users f, users a
+                                   WHERE f.role='friend' AND a.id=(SELECT MIN(id) FROM users WHERE admin=1)""")
+            self.c.execute("INSERT INTO kv VALUES('defaults_on','1')")
+
     @contextmanager
     def tx(self):
         with self.lock:

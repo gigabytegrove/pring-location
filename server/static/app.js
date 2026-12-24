@@ -309,7 +309,7 @@ function goBack() {
 
 /* The sheet on phones: drag or tap the handle between low, half and full height. */
 let level = 1;
-function snap(n) { level = Math.max(0, Math.min(2, n)); const s = $('.shell'); s.style.setProperty('--sheet', [`${$('.top').offsetHeight + 8}px`, S.view === 'people' ? '278px' : '54%', '96%'][level]); s.dataset.level = level; }
+function snap(n) { level = Math.max(0, Math.min(2, n)); const s = $('.shell'); s.style.setProperty('--sheet', [`${$('.top').offsetHeight + 8}px`, S.view === 'people' ? '47%' : '54%', '96%'][level]); s.dataset.level = level; }
 function makeSheet(grab, panel) {
   let from = null, moved = false;
   grab.addEventListener('pointerdown', e => { if (!phoneSize.matches || (e.target.closest('button') && !e.target.closest('.handle'))) return; from = { y: e.clientY, h: panel.offsetHeight }; moved = false; grab.setPointerCapture(e.pointerId); });
@@ -367,7 +367,7 @@ function peopleView() {
       open.dataset.key = 'p' + p.id;
       const day = h('button.past', { onclick: () => go('person', p.id) }, icon('clock'), 'Past day'); day.dataset.key = 'day' + p.id;
       return h('.member', { style: { '--c': p.color } }, open, h('.actions', {},
-        p.id === S.me.id ? h('button', { onclick: lookForm }, icon('smile'), 'My icon') : p.paired && pingButton(p),
+        p.id === S.me.id ? h('button.mine', { onclick: lookForm }, icon('smile'), 'My icon') : p.paired && pingButton(p),
         !p.paired && canConnect(p) && h('button.ping', { onclick: run(() => connectPhone(p)), title: `Connect ${p.name}'s phone` }, icon('phone'), 'Connect'), day));
     }), alone && h('.member.invite', {}, h('strong', {}, 'Add your family'), h('p', {}, 'Pings, live places and calls for help start working once someone else has the app.'),
       S.me.admin ? h('button.ping', { onclick: run(async () => personForm(null, await api('people'))) }, icon('plus'), 'Add a person') : h('p.soft', {}, 'An admin can add people from a browser.'))),
@@ -622,7 +622,7 @@ function driveBox() {
       h('ul.trips', {}, r.trips.map(t => h('li', {}, h('button', { onclick: () => jump(t.start) }, h('strong', {}, `${dayClock(t.start)}`), h('span', {}, [t.from && `from ${t.from}`, t.to && `to ${t.to}`].filter(Boolean).join(' ') || 'Trip'), h('span.soft', {}, [far(t.distance_m), `top ${speed(t.max_speed)}`, t.brakes && `${t.brakes} hard ${t.brakes === 1 ? 'brake' : 'brakes'}`, t.phone_s && `screen ${mins(t.phone_s)}`].filter(Boolean).join(', ')))))),
       h('p.soft', {}, 'The phone can’t tell who is driving, so passengers get reports too. Screen time includes navigation.')] : [h('p.soft', {}, 'No drives in the last 7 days.')]));
   }) }, h('summary', {}, icon('car'), 'Driving, last 7 days'), body);
-  d.dataset.who = id; d.hidden = S.config.driving_reports === false; return d;
+  d.dataset.who = id; d.hidden = S.config.driving_reports === false || S.role === 'friend' || who(id)?.role === 'friend'; return d;
 }
 
 /* ---- activity ---- */
@@ -835,24 +835,28 @@ async function connectPhone(p, invite = false, title = null) {
 const KMH = 3.6, MPH = 2.23694, perUnit = () => imperial() ? MPH : KMH;
 function personForm(u, users = [], friend = u?.role === 'friend') {
   const err = h('p.err'), look = { avatar: u?.avatar || PET_KEYS[S.people.length % PET_KEYS.length], color: u?.color || COLORS[S.people.length % COLORS.length] };
-  const others = users.filter(x => x.id !== u?.id), usual = x => !x.child && x.role !== 'friend';
-  const sees = h('fieldset', {}, h('legend', {}, 'Who they can see'), others.map(x => h('label.check', {}, h('input', { type: 'checkbox', name: 'sees', value: x.id, checked: !!x.admin && !u ? true : u && u.role === 'friend' ? u.sees.includes(x.id) : usual(x) }), h('.dot.tiny', { style: { '--c': x.color } }, portrait(x)), h('span', {}, x.name, x.child ? h('small', {}, 'Child, hidden from friends unless you tick this') : x.role === 'friend' && h('small', {}, 'Friend')))));
-  const childBox = h('label.check', {}, h('input', { type: 'checkbox', name: 'child', checked: !!u?.child }), h('span', {}, 'This is a child', h('small', {}, 'Children are hidden from friends unless an admin allows it.')));
+  const others = users.filter(x => x.id !== u?.id), first = u?.name || 'they';
+  /* Who sees whom, one direction at a time. Family starts with everyone in the family, a friend only with you. */
+  const links = h('fieldset.links'), start = () => new Map(others.map(x => { const same = u && (u.role === 'friend') === friend, on = friend ? x.id === S.me.id : x.role !== 'friend'; return [x.id, same ? [u.sees.includes(x.id), u.seen_by.includes(x.id)] : [on, on]]; }));
+  let pairs;
+  const drawLinks = () => links.replaceChildren(h('legend', {}, 'Who sees whom'), h('.watch', {}, h('span'), h('b', {}, u ? `${first} sees` : 'They see'), h('b', {}, u ? `Sees ${first}` : 'Sees them'), ...others.flatMap(x => [h('span.row', {}, h('.dot.tiny', { style: { '--c': x.color } }, portrait(x)), h('span', {}, x.name, (x.child || x.role === 'friend') && h('small', {}, x.child ? 'Child' : 'Friend'))),
+    ...[0, 1].map(i => h('input', { type: 'checkbox', checked: pairs.get(x.id)[i], 'aria-label': i ? `${x.name} sees ${first}` : `${first} sees ${x.name}`, onchange: e => { pairs.get(x.id)[i] = e.target.checked; } }))])), h('small.soft', {}, "People who can't see someone don't get their calls for help either."));
+  const childBox = h('label.check', {}, h('input', { type: 'checkbox', name: 'child', checked: !!u?.child, onchange: e => { if (e.target.checked) { for (const x of others) if (x.role === 'friend') pairs.set(x.id, [false, false]); drawLinks(); } } }), h('span', {}, 'This is a child', h('small', {}, 'Ticking this hides them from every friend. You can still allow one below.')));
   const login = h('details', { open: !!u?.username }, h('summary', {}, 'Browser sign-in'), h('.pair', {}, h('p.soft', {}, 'The phone app needs no password. Fill these in only if this person should also sign in from a browser.'),
     h('label', {}, 'Username', h('input', { name: 'username', value: u?.username || '', autocomplete: 'off', minLength: 2 })),
     h('label', {}, 'Password', h('input', { name: 'password', type: 'password', minLength: 10, autocomplete: 'new-password' }), h('small', {}, u?.can_sign_in ? 'Leave empty to keep the current one.' : 'At least 10 characters.'))));
-  const adminBox = h('label.check', {}, h('input', { type: 'checkbox', name: 'admin', checked: !!u?.admin }), 'Admin: sees everyone, and can manage people and settings');
+  const adminBox = h('label.check', {}, h('input', { type: 'checkbox', name: 'admin', checked: !!u?.admin }), 'Admin: can manage people and settings');
   const limit = h('label', {}, `Speed alert (${imperial() ? 'mph' : 'km/h'})`, h('input', { name: 'limit', type: 'number', min: 0, max: imperial() ? 220 : 350, value: u?.speed_limit ? Math.round(u.speed_limit * perUnit()) : '', placeholder: 'Off' }), h('small', {}, 'Adults in the family are told when this person goes faster. Leave empty for no alert.'));
-  const kind = v => { friend = v; limit.hidden = v; sees.hidden = !v; childBox.hidden = v; adminBox.hidden = v; tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.v === 'friend') === v)); };
+  const kind = v => { friend = v; pairs = start(); drawLinks(); limit.hidden = v; links.hidden = !others.length; childBox.hidden = v; adminBox.hidden = v; tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.v === 'friend') === v)); };
   const tabs = h('.tabs', { role: 'group', 'aria-label': 'Family or friend' }, [['family', 'Family'], ['friend', 'Friend']].map(([v, t]) => { const b = h('button.tab', { type: 'button', onclick: () => kind(v === 'friend') }, t); b.dataset.v = v; return b; }));
   open(h('.pair', {}, h('h1', {}, u ? `Edit ${u.name}` : friend ? 'Invite a friend' : 'Add a person'), h('form', { onsubmit: async e => {
     e.preventDefault(); const f = e.target, b = { name: f.name.value, username: f.username.value || null, password: f.password.value || null, admin: !friend && f.admin.checked, number: f.number.value.trim(), role: friend ? 'friend' : 'family', child: !friend && f.child.checked, speed_limit: friend ? 0 : (+f.limit.value || 0) / perUnit() };
-    if (friend) b.sees = [...f.querySelectorAll('[name=sees]:checked')].map(x => +x.value);
+    b.sees = others.filter(x => pairs.get(x.id)[0]).map(x => x.id); b.seen_by = others.filter(x => pairs.get(x.id)[1]).map(x => x.id);
     b.color = look.color; const fresh = look.avatar.startsWith('photo') && look.photo; if (!fresh) b.avatar = look.avatar;
     try { const r = await api('people' + (u ? '/' + u.id : ''), u ? 'PUT' : 'POST', b); if (fresh) await sendPhoto(u ? u.id : r.id, look); dlg.close(); drawPanel(); if (!u) await connectPhone({ id: r.id, name: b.name }, friend); } catch (x) { err.textContent = x.message; }
   } }, h('label', {}, 'Name', h('input', { name: 'name', required: true, maxLength: 40, value: u?.name || '', autocomplete: 'off' })),
     h('label', {}, 'Mobile number', h('input', { name: 'number', type: 'tel', value: u?.number || '', maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'off' }), h('small', {}, 'Gets a text if someone calls for help and the server can’t be reached.')),
-    u?.id !== S.me.id && tabs, childBox, limit, sees, lookPicker(u || {}, look), login, adminBox, err,
+    u?.id !== S.me.id && tabs, childBox, limit, links, lookPicker(u || {}, look), login, adminBox, err,
     h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, u ? 'Save' : friend ? 'Create invitation' : 'Add person'))),
     u && (u.id !== S.me.id || who(u.id)?.paired) && h('.row.risky', {}, who(u.id)?.paired && h('button.danger', { onclick: run(() => dropPhone(u)) }, 'Disconnect phone'), u.id !== S.me.id && h('button.danger', { onclick: run(() => dropPerson(u)) }, 'Delete person'))));
   kind(friend);
@@ -911,7 +915,7 @@ const FIELDS = [
 const TOGGLES = [
   ['auto_update', 'Update the app on phones automatically', 'Phones install each new build from this server when the app is closed.'],
   ['driving_reports', 'Driving reports', 'Trips, top speed, hard braking and screen use while driving.'],
-  ['auto_addresses', 'Look up stop addresses automatically', 'Sends the position of unnamed stops to the address service whenever someone opens a past day. When off, only stops where someone presses Find address are sent.'],
+  ['auto_addresses', 'Look up stop addresses automatically', 'Shows a street address for unnamed stops. Your server sends the position of each one to the address service (OpenStreetMap), without names. When off, only stops where someone presses Find address are sent.'],
 ];
 const bytes = n => n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`;
 const field = (label, help, control, unit) => h('label.field', {}, h('span', {}, label, help && h('small', {}, help)), h('span.ctl', {}, control, unit && h('em', {}, unit)));
@@ -927,6 +931,7 @@ const SECTIONS = {
       try { const r = await usesPhone('server', { url: e.target.url.value }); e.target.url.value = r.server; err.className = 'good'; err.textContent = 'This phone now uses that address.'; } catch (x) { err.className = 'err'; err.textContent = x.message; } b.disabled = false; } },
       h('label', {}, 'Server address', h('.searchbox', {}, h('input', { name: 'url', value: st.server, required: true, autocomplete: 'off', inputMode: 'url' }), h('button.primary.wide', { type: 'submit' }, 'Save')), h('small', {}, 'Saved only if it leads to the same server. You stay connected and keep everything.')), err),
       line('Connection', st.text), line('Permissions', st.missing ? `${st.missing} still to allow` : 'Everything is allowed', h('button' + (st.missing ? '.ping' : ''), { onclick: run(() => usesPhone('permissions')) }, st.missing ? 'Finish setup' : 'Review')),
+      toggle('Hide the "Sharing your location" notification', st.hide_ok ? 'Hidden. Your location is still shared.' : 'Android only lets you do this yourself. Turn off the switch at the top of the screen that opens. Sharing keeps working.', st.hide, async v => { const r = await usesPhone('hide', { on: v }); if (r.settings) toast(v ? 'Turn off the switch on the screen that opened' : 'Turn the switch back on to see it again'); }),
       line('App version', st.version + (st.update ? `. An update is waiting. ${updateText(st.updating?.state, st.updating?.note)}` : ''), st.update && h('button', { onclick: run(async () => { const r = await usesPhone('update'); toast(r.allowed ? 'Updating. Pring closes for a moment when it installs.' : 'Allow "Update by itself", then try again'); }) }, 'Update now')),
       st.widgets && line('Home screen widget', 'Shows where everyone is without opening the app', h('button', { onclick: run(() => usesPhone('widget')) }, 'Add')),
       line('Saved maps', `${bytes(st.maps)} for use offline`, h('button', { onclick: run(async () => { if (await ask('Clear saved maps?', 'Map areas load again the next time you look at them.', 'Clear maps')) { await usesPhone('clear-maps'); drawPanel(); } }) }, 'Clear')),
@@ -945,27 +950,30 @@ const SECTIONS = {
     return [S.grown && h('.title', {}, h('h2', {}, "Didn't arrive"), h('button', { onclick: () => routineForm(null) }, icon('plus'), 'Add')),
       S.grown && h('p.soft', {}, 'Be told when someone is not where they should be by a set time, such as school at 8:15.'),
       S.grown && list.length > 0 && h('.people', {}, list.map(r => { const p = who(r.user_id), place = S.places.find(x => x.id === r.place_id); return p && place && h('.person', {}, avatar(p), h('span.who', {}, h('strong', {}, `${p.name} at ${place.name} by ${at(r.by_min)}`), h('span.fresh', {}, [dayText(r.days), offText(p)].filter(Boolean).join('. '))), h('.row', {}, h('button', { onclick: () => offForm(p) }, icon('bed'), offText(p) || 'Off today'), r.mine && h('button.round', { onclick: () => routineForm(r), 'aria-label': `Edit ${p.name} at ${place.name}` }, icon('edit')))); })),
-      h('h2', {}, 'Tell me about'), S.grown && toggle("People who didn't arrive", null, mine.prefs.routines, pref('routines')), toggle('Check-ins', 'When someone says they are OK', mine.prefs.checkins, pref('checkins')), toggle('Trips', 'When someone is on the way, and when they get there', mine.prefs.trips, pref('trips')),
+      h('h2', {}, 'Tell me about'), toggle('Arrivals and departures', 'When family comes and goes at your places. Choose who and where below.', mine.prefs.places, pref('places')), S.grown && toggle("People who didn't arrive", null, mine.prefs.routines, pref('routines')), toggle('Check-ins', 'When someone says they are OK', mine.prefs.checkins, pref('checkins')), toggle('Trips', 'When someone is on the way, and when they get there', mine.prefs.trips, pref('trips')),
       S.grown && toggle('Speeding', 'Only for people with a speed alert set by an admin, under Family and friends', mine.prefs.speed, pref('speed')), toggle('Low battery', `When a phone drops to ${S.config.low_battery_pct ?? 15}%`, mine.prefs.battery, pref('battery')), toggle('Silent phones', `When a phone hasn't reported for ${span((S.config.quiet_alert_min ?? 60) * 6e4)}, or location is turned off on it`, mine.prefs.quiet, pref('quiet')),
       native && line('Sounds', 'Choose the sound for pings and alerts', h('button', { onclick: run(() => usesPhone('sounds')) }, 'Open')),
-      h('h2', {}, 'Arrivals and departures'), h('p.soft', {}, 'Choose a place, then who to be told about.'),
+      h('h2', {}, 'Arrivals and departures'), h('p.soft', {}, 'On for the whole family at every place, unless you change it here.'),
       h('.people', {}, S.places.map(p => { const n = mine.watches.filter(w => w.place_id === p.id).map(w => who(w.target)?.name).filter(Boolean); return h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)), h('span.who', {}, h('strong', {}, p.name), h('span.fresh', {}, n.length ? n.join(', ') : 'No alerts')), h('button', { onclick: run(() => placeAlerts(p)) }, 'Choose')); })),
       !S.places.length && h('p.soft', {}, 'No places yet. Add one under Places.')];
   } },
   safety: { title: 'Safety and trips', icon: 'shield', about: 'Trip mode, texting for help, crashes', when: () => native, async view() {
     const st = S.phone = await usesPhone('status');
-    return [toggle('Trip mode from navigation', 'When Google Maps or Waze is guiding you, share your arrival time with your family. Android calls this notification access. Pring only looks at navigation apps.', st.nav, async v => { const r = await usesPhone('navigation', { on: v }); if (r.settings) toast('Turn on Pring in the list that opened'); }),
-      toggle('Text my family if a call for help can’t get through', st.contacts.length ? `If the server doesn't answer within 20 seconds, this phone texts ${st.contacts.join(', ')} with your position. Your carrier may charge for texts.` : 'Nobody has saved a mobile number yet. Each person adds theirs under Settings, Me.', st.sms, async v => { const r = await usesPhone('sms', { on: v }); if (v && !r.sms) throw new Error('Android didn’t allow texting. You can still send the text by hand from the help screen.'); }),
+    const todo = (on, ok, name) => on && !ok && line('One step left', `Android has to allow ${name}`, h('button.ping', { onclick: run(() => usesPhone('permissions')) }, 'Finish setup'));
+    return [toggle('Trip mode from navigation', 'When Google Maps is guiding you, share your arrival time with your family. Android calls this notification access. Pring only looks at navigation apps.', st.nav, async v => { const r = await usesPhone('navigation', { on: v }); if (r.settings) toast('Turn on Pring in the list that opened'); }),
+      todo(st.nav, st.nav_ok, 'notification access'),
+      st.texts && toggle('Text my family if a call for help can’t get through', st.contacts.length ? `If the server doesn't answer within 20 seconds, this phone texts ${st.contacts.join(', ')} with your position. Your carrier may charge for texts.` : 'Nobody has saved a mobile number yet. Each person adds theirs under Settings, Me.', st.sms, async v => { const r = await usesPhone('sms', { on: v }); if (v && !r.sms) throw new Error('Android didn’t allow texting. You can still send the text by hand from the help screen.'); }),
+      st.texts && todo(st.sms, st.sms_ok, 'texting'),
       toggle('Crash detection (experimental)', 'While driving, watches for a hard impact followed by a stop. The phone then sounds an alarm for 30 seconds, and calls your family for help unless you say you’re OK.', st.crash, v => usesPhone('crash', { on: v })),
       h('p.warn', {}, 'Crash detection can miss real crashes and react to a dropped phone. It never contacts emergency services. Don’t rely on it.'),
       !st.motion && h('p.err', {}, 'This phone has no motion sensor, so crash detection can’t work on it.')];
   } },
   family: { title: 'Family and friends', icon: 'people', about: 'People, phones, invitations', admin: true, async view() {
-    const users = await api('people');
+    const users = await api('people'), nameList = l => l.map(i => users.find(x => x.id === i)?.name).filter(Boolean).join(', ') || 'nobody';
     return [h('.row', {}, h('button.primary', { onclick: () => personForm(null, users) }, icon('plus'), 'Add family'), h('button', { onclick: () => personForm(null, users, true) }, icon('plus'), 'Invite a friend')),
       h('.people', {}, users.map(u => { const p = who(u.id) || u, d = u.device; return h('.person', {}, avatar(p),
         h('span.who', {}, h('strong', {}, u.name, !!u.admin && h('span.badge', {}, 'Admin'), !!u.child && h('span.badge', {}, 'Child'), u.role === 'friend' && h('span.badge.friend', {}, 'Friend')),
-          h('span.fresh', {}, u.role === 'friend' ? `Sees ${u.sees.map(i => users.find(x => x.id === i)?.name).filter(Boolean).join(', ') || 'nobody'}.${d ? '' : ' No phone connected yet'}` : !d && 'No phone connected'),
+          h('span.fresh', {}, [u.role === 'friend' && `Sees ${nameList(u.sees)}. Seen by ${nameList(u.seen_by)}.`, !d && 'No phone connected'].filter(Boolean).join(' ')),
           d && h('button.device', { onclick: run(() => openDevice(u)), 'aria-label': `${u.name}'s phone: ${d.model || 'phone'}, app ${d.version}${d.behind ? ', update waiting' : ''}` }, icon('phone'), h('span', {}, d.model || 'Phone', h('small', {}, `App ${d.version || 'unknown'}${d.moved ? ', move to the new app' : d.asked ? ', update requested' : d.behind ? ', update waiting' : ''}`)), icon('next'))),
         h('.row', {}, h('button' + (p.paired ? '' : '.primary'), { onclick: run(() => connectPhone(p, u.role === 'friend' && !p.paired)) }, icon('phone'), p.paired ? 'Replace phone' : u.role === 'friend' ? 'Get link' : 'Connect phone'), h('button.round', { onclick: () => personForm(u, users), 'aria-label': `Edit ${u.name}` }, icon('edit')))); }))];
   } },

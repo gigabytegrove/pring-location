@@ -47,6 +47,7 @@ import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 abstract class Screen : AppCompatActivity() {
+    protected fun navigationSettings() { try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: ActivityNotFoundException) { } }
     /** Keeps content clear of the status bar, camera cutout and keyboard. */
     protected fun show(root: View) {
         enableEdgeToEdge(); setContentView(root)
@@ -142,8 +143,8 @@ class MainActivity : Screen() {
 
     private fun status() = JSONObject().put("server", Engine.store.server).put("version", BuildConfig.VERSION_NAME).put("text", TrackerService.statusText(this))
         .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null).put("updating", Updater.report())
-        .put("nav", Navigation.allowed(this)).put("widgets", android.appwidget.AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported)
-        .put("crash", Engine.store.crash).put("sms", Texting.on(this)).put("motion", Motion.possible(this))
+        .put("nav", Engine.store.nav).put("nav_ok", Navigation.allowed(this)).put("widgets", android.appwidget.AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported)
+        .put("crash", Engine.store.crash).put("sms", Engine.store.sms).put("sms_ok", Texting.allowed(this)).put("texts", Access.canText(this)).put("hide", Engine.store.hideNote).put("hide_ok", Access.quiet(this)).put("motion", Motion.possible(this))
         .put("contacts", org.json.JSONArray(Texting.contacts().map { it.getString("name") }))
 
     private fun app(q: JSONObject) {
@@ -170,7 +171,8 @@ class MainActivity : Screen() {
                 Texting.allowed(this) -> { Engine.store.sms = true; answer(JSONObject().put("sms", true)) }
                 else -> { smsAsked = id; smsAsk.launch(Manifest.permission.SEND_SMS) }
             }
-            "navigation" -> { try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (_: ActivityNotFoundException) { }; answer(JSONObject().put("settings", on)) }
+            "navigation" -> { Engine.store.nav = on; val ask = on && !Navigation.allowed(this); if (ask) navigationSettings(); answer(JSONObject().put("settings", ask)) }
+            "hide" -> { Engine.store.hideNote = on; val ask = on != Access.quiet(this); if (ask) try { startActivity(Notify.trackingSettings(this)) } catch (_: ActivityNotFoundException) { }; answer(JSONObject().put("settings", ask)) }
             "widget" -> { android.appwidget.AppWidgetManager.getInstance(this).requestPinAppWidget(android.content.ComponentName(this, Widget::class.java), null, null); answer() }
             "face" -> slowly { Engine.mirror.setFace(body.getInt("person"), android.util.Base64.decode(body.getString("png"), android.util.Base64.DEFAULT)); JSONObject() }
             "help" -> { help(); answer() }
@@ -325,6 +327,7 @@ class PhoneActivity : Screen() {
     private lateinit var b: ActivityPhoneBinding
     private val locationAsk = registerForActivityResult(RequestMultiplePermissions()) { if (!Access.fineLocation(this)) openSettings(); draw() }
     private val backgroundAsk = registerForActivityResult(RequestPermission()) { if (!it) openSettings(); draw() }
+    private val textAsk = registerForActivityResult(RequestPermission()) { if (!it) openSettings(); draw() }
     private val notifyAsk = registerForActivityResult(RequestPermission()) { if (!it) openSettings(); draw() }
 
     override fun onCreate(s: Bundle?) {
@@ -371,8 +374,13 @@ class PhoneActivity : Screen() {
         row(b.screen, R.drawable.ic_phone, R.string.p_screen, R.string.p_screen_why, Access.fullScreen(this)) { go(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) }
         row(b.update, R.drawable.ic_update, R.string.p_update, R.string.p_update_why, Access.install(this)) { go(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkg)) }
         b.version.text = getString(if (Updater.waiting != null) R.string.version_waiting else R.string.version, BuildConfig.VERSION_NAME)
-        val done = listOf(Access.fineLocation(this), Access.background(this), Access.notifications(this), Access.battery(this), Access.fullScreen(this), Access.install(this)).count { it }
-        b.progress.text = if (done == 6) getString(R.string.all_allowed) else getString(R.string.progress, done)
+        b.texts.root.isVisible = s.sms && Access.canText(this); b.trips.root.isVisible = s.nav; b.hide.root.isVisible = s.hideNote
+        row(b.hide, R.drawable.ic_bell, R.string.p_hide, R.string.p_hide_why, Access.quiet(this)) { go(Notify.trackingSettings(this)) }
+        row(b.texts, R.drawable.ic_phone, R.string.p_texts, R.string.p_texts_why, Texting.allowed(this)) { textAsk.launch(Manifest.permission.SEND_SMS) }
+        row(b.trips, R.drawable.ic_go, R.string.p_trips, R.string.p_trips_why, Navigation.allowed(this)) { navigationSettings() }
+        b.hide.fix.setText(R.string.hide); b.hide.ok.setText(R.string.hidden)
+        val left = Access.missing(this); val total = Access.total(this)
+        b.progress.text = if (left == 0) getString(R.string.all_allowed) else getString(R.string.progress, total - left, total)
         b.back.setText(if (Access.all(this)) R.string.open_map else R.string.later)
     }
 

@@ -69,7 +69,7 @@ object Navigation {
 
     /** For the server, or null when nobody is being guided. A reroute removes the notification for a moment, so wait a little. */
     @Synchronized fun report(up: Long = SystemClock.elapsedRealtime()): JSONObject? {
-        val d = drive ?: return null
+        val d = drive?.takeIf { Engine.store.nav } ?: return null
         if ((d.goneAt != 0L && up - d.goneAt >= GRACE) || up - d.at >= STALE) { drive = null; return null }
         return JSONObject().put("app", d.app).put("since", d.since).apply { d.reading.eta?.let { put("eta", it) }; d.reading.left?.let { put("left_m", it) } }
     }

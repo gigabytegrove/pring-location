@@ -43,7 +43,7 @@ class Config(BaseModel):
     retention_days: int = Field(30, ge=1, le=3650)
     low_battery_pct: int = Field(15, ge=5, le=50)
     quiet_alert_min: int = Field(60, ge=10, le=1440)   # tell people when a phone has been silent this long
-    auto_addresses: bool = False   # off: an address is looked up only when someone asks for it
+    auto_addresses: bool = True    # off: an address is looked up only when someone asks for it
     driving_reports: bool = True
     backup_hour: int = Field(3, ge=0, le=23)
     backup_keep: int = Field(14, ge=1, le=365)

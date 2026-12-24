@@ -23,7 +23,7 @@ object Notify {
     const val TRACKING_ID = 1
     private const val ATTENTION_ID = 2
     private const val UPDATE_ID = 6
-    private const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"; private const val NEWS = "news"; private const val MESSAGES = "messages"
+    const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"; private const val NEWS = "news"; private const val MESSAGES = "messages"
     private val c get() = Engine.ctx
 
     fun channels(c: Context) {
@@ -47,13 +47,17 @@ object Notify {
     private fun open(cls: Class<*>, code: Int, f: Intent.() -> Unit = {}) = PendingIntent.getActivity(c, code,
         Intent(c, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).apply(f), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    fun tracking(text: String): Notification = NotificationCompat.Builder(c, TRACKING).setSmallIcon(R.drawable.ic_notify)
-        .setContentTitle(c.getString(R.string.sharing_title)).setContentText(text).setOngoing(true).setOnlyAlertOnce(true)
-        .setContentIntent(open(MainActivity::class.java, 1))
-        .addAction(0, c.getString(R.string.call_for_help), open(MainActivity::class.java, 2) { action = MainActivity.ASK_HELP })
-        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE).build()
+    /** Android's switch for just this notification. */
+    fun trackingSettings(c: Context): Intent = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, c.packageName).putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, TRACKING)
 
-    fun updateTracking(text: String) = post(TRACKING_ID, null, tracking(text))
+    /** Android demands one while sharing runs. It never changes, so it stays gone once swiped away, and a tap leads to turning it off for good. */
+    fun tracking(): Notification = NotificationCompat.Builder(c, TRACKING).setSmallIcon(R.drawable.ic_notify)
+        .setContentTitle(c.getString(R.string.sharing_title)).setContentText(c.getString(R.string.sharing_hide)).setOngoing(false).setOnlyAlertOnce(true).setSilent(true).setShowWhen(false)
+        .setPriority(NotificationCompat.PRIORITY_MIN).setVisibility(NotificationCompat.VISIBILITY_SECRET)
+        .setContentIntent(PendingIntent.getActivity(c, 15, trackingSettings(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+        .addAction(0, c.getString(R.string.call_for_help), open(MainActivity::class.java, 2) { action = MainActivity.ASK_HELP })
+        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED).build()
 
     fun ping(id: String, from: String) {
         val ok = PendingIntent.getBroadcast(c, id.hashCode(), Intent(c, ReplyReceiver::class.java).setAction("ping").putExtra("id", id),

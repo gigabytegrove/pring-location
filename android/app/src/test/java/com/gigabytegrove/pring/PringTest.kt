@@ -263,6 +263,25 @@ class PringTest {
         java.io.File("build/screens/widget.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun sharingNoticeStaysOutOfTheWay() {
+        val n = Notify.tracking()
+        assertEquals("can be swiped away", 0, n.flags and android.app.Notification.FLAG_ONGOING_EVENT)
+        val m = app.getSystemService(android.app.NotificationManager::class.java)
+        assertFalse(Access.quiet(app)); val left = Access.missing(app)
+        m.createNotificationChannel(android.app.NotificationChannel("x", "x", 0)) // Robolectric applies the importance as the person's own choice would
+        shadowOf(m).let { _ -> m.deleteNotificationChannel(Notify.TRACKING); m.createNotificationChannel(android.app.NotificationChannel(Notify.TRACKING, "t", android.app.NotificationManager.IMPORTANCE_NONE)) }
+        assertTrue(Access.quiet(app)); assertEquals(left - 1, Access.missing(app))
+        m.deleteNotificationChannel(Notify.TRACKING); Notify.channels(app)
+    }
+
+    @Test fun featuresAreOnUntilTurnedOff() {
+        val s = Engine.store
+        assertTrue(s.crash && s.sms && s.nav && s.hideNote); val all = Access.total(app)
+        s.nav = false; s.hideNote = false; assertEquals("leaves the setup list", all - 2, Access.total(app))
+        Navigation.clear(); Navigation.shown("com.google.android.apps.maps", listOf("14 min · 5.2 mi · 8:41 PM ETA"), true); assertNull(Navigation.report()) // off means off
+        s.nav = true; assertNotNull(Navigation.report()); Navigation.clear()
+    }
+
     @Test fun serverAddressCanChange() {
         val here = Engine.store.server!!; val other = here.replace("localhost", "127.0.0.1")
         assertNull(Net.problem(app, other, "t", 2)); assertNotNull(Net.problem(app, other, "t", 7)); assertNotNull(Net.problem(app, "http://127.0.0.1:1", "t", 2))

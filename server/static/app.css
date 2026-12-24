@@ -230,7 +230,9 @@ code{font:700 1.0625rem ui-monospace,monospace;overflow-wrap:anywhere}
   .field{grid-template-columns:1fr}.field .ctl{justify-content:flex-start}.settings .person{grid-template-columns:auto 1fr}.settings .person>.row,.settings .person>button{grid-column:2;justify-self:start}
   .sosbar{padding:.7rem .9rem}.sosbar .row{width:100%}.sosbar .row button{flex:1;padding-inline:.5rem}
   .tools{right:10px;top:22px}
-  .family{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;margin:0 -12px;padding:0 12px;scroll-padding:12px;scrollbar-width:none}.member{flex:0 0 min(310px,86%);scroll-snap-align:start;display:flex;flex-direction:column;justify-content:space-between}
+  /* One person under the other, one row each. Tapping a row opens that person's day, so only Ping needs its own button. */
+  .family{gap:8px}.member{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:0}.member .past,.member .mine{display:none}.member .person{padding:.6rem .4rem .6rem .7rem;gap:.7rem}.member .dot{width:48px;height:48px}
+  .member .actions{padding:0 .7rem 0 0}.member .actions>*{flex:none;padding-inline:.9rem}.invite{display:grid;grid-template-columns:1fr;padding:1rem}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.hold.holding::before{transition:transform 2s linear!important}.pin.rings::before{transform:scale(1.4)}.pin.rings::after{display:none}}
 .pin img.face{width:100%!important;height:100%!important;max-width:none!important}
@@ -266,4 +268,4 @@ summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:
 .msg{display:flex;gap:.5rem;align-items:flex-end;max-width:88%}.msg.mine{align-self:flex-end}.bubble{background:var(--ground);border-radius:16px 16px 16px 4px;padding:.5rem .8rem;min-width:0;overflow-wrap:anywhere}.mine .bubble{background:var(--wash);border-radius:16px 16px 4px 16px}.bubble small{color:var(--soft);font-size:.8125rem}.bubble p{margin:.05rem 0}
 .compose{display:grid;gap:.5rem}.chips{display:flex;gap:.4rem;overflow-x:auto;scrollbar-width:none}
 @media (max-width:760px){.scroll:has(.chat){height:auto}.v-messages .scroll{flex:1;min-height:0}.tabsbar button{padding-inline:2px}}
-@media (max-width:760px){.member .where span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.where span{min-width:0}.links{border:0;padding:0;margin:0;display:grid;gap:.7rem}.links legend{font-weight:700;padding:0 0 .5rem}.links .watch{gap:.5rem 1rem}.links b{font-size:.875rem;text-align:center;max-width:6.5rem}.links .row{flex-wrap:nowrap;min-width:0}.links .row small{display:block;font-weight:400;color:var(--soft)}

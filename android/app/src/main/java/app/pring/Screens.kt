@@ -265,9 +265,27 @@ class PhoneActivity : Screen() {
         super.onCreate(s)
         b = ActivityPhoneBinding.inflate(layoutInflater); show(b.root)
         b.back.setOnClickListener { finish() }
+        b.address.setOnClickListener { changeAddress() }
         b.disconnect.setOnClickListener {
             MaterialAlertDialogBuilder(this).setTitle(R.string.disconnect_title).setMessage(R.string.disconnect_message)
                 .setPositiveButton(R.string.disconnect) { _, _ -> Engine.unpair() }.setNegativeButton(R.string.cancel, null).show()
+        }
+    }
+
+    private fun changeAddress() {
+        val v = DialogAddressBinding.inflate(layoutInflater); v.server.setText(Engine.store.server)
+        val d = MaterialAlertDialogBuilder(this).setTitle(R.string.change_address).setMessage(R.string.change_address_text).setView(v.root)
+            .setPositiveButton(R.string.save, null).setNegativeButton(R.string.cancel, null).show()
+        val save = d.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        save.setOnClickListener { // stays open until the address is proven to work
+            val to = Net.cleanServer(v.server.text.toString())
+            if (to == null) { v.box.error = getString(R.string.bad_server); return@setOnClickListener }
+            save.isEnabled = false; v.box.error = null
+            thread {
+                val wrong = Net.problem(this, to, Engine.store.token, Engine.store.personId)
+                if (wrong == null) Engine.changeServer(to)
+                runOnUiThread { if (!isDestroyed) { save.isEnabled = true; if (wrong == null) d.dismiss() else v.box.error = wrong } }
+            }
         }
     }
 

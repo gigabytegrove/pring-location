@@ -46,6 +46,27 @@ class PringConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(step_id="user", errors=errors,
                                     data_schema=self.add_suggested_values_to_schema(schema, user_input))
 
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The server moved or got a public address. The connection itself stays."""
+        entry, errors = self._get_reconfigure_entry(), {}
+        if user_input is not None:
+            try:
+                url = URL(user_input[CONF_URL].strip())
+                if url.scheme not in ("http", "https") or not url.host:
+                    raise ValueError
+                base = str(url.origin())
+                await PringApi(async_get_clientsession(self.hass), base, entry.data[CONF_TOKEN]).state()
+            except ValueError:
+                errors[CONF_URL] = "invalid_url"
+            except PringAuthError:
+                errors["base"] = "other_server"
+            except PringError:
+                errors["base"] = "cannot_connect"
+            else:
+                return self.async_update_reload_and_abort(entry, data_updates={CONF_URL: base})
+        return self.async_show_form(step_id="reconfigure", errors=errors, data_schema=self.add_suggested_values_to_schema(
+            vol.Schema({vol.Required(CONF_URL): str}), user_input or {CONF_URL: entry.data[CONF_URL]}))
+
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         return await self.async_step_reauth_confirm()
 

@@ -14,11 +14,13 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 import segno
+import websockets
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from . import VERSION, settings
 from .db import AVATARS, COLORS, DB, check_password, digest, guess_icon, hash_password, now_ms
@@ -31,6 +33,7 @@ STATIC = Path(__file__).parent.parent / "static"
 DAY = 86_400_000
 SESSION_MS = 90 * DAY
 PAIR_MS = 30 * 60_000
+INVITE_MS = 7 * DAY
 PING_TTL_MS = 10 * 60_000
 
 db: DB
@@ -84,6 +87,14 @@ app = FastAPI(title=settings.APP_NAME, version=VERSION, lifespan=lifespan, docs_
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
+@app.exception_handler(RequestValidationError)
+async def explain(request: Request, e: RequestValidationError):
+    """Say what was wrong in words, instead of a bare 422."""
+    parts = [f"{x['loc'][-1]}: {x['msg']}" for x in e.errors()[:3]]
+    log.warning("Refused %s %s: %s", request.method, request.url.path, "; ".join(parts))
+    return JSONResponse({"detail": "That wasn't accepted. " + ". ".join(parts)}, 422)
+
+
 @app.middleware("http")
 async def headers(request: Request, call_next):
     r = await call_next(request)
@@ -109,13 +120,14 @@ class Who(BaseModel):
     kind: str       # web (password login), app (the phone's built-in map), device (the phone), ha
     admin: bool
     token: str
+    friend: bool = False
 
 
 def resolve(token: str | None) -> Who | None:
     if not token:
         return None
     h, now = digest(token), now_ms()
-    t = db.one("""SELECT t.*, u.name, u.admin FROM tokens t LEFT JOIN users u ON u.id=t.user_id
+    t = db.one("""SELECT t.*, u.name, u.admin, u.role FROM tokens t LEFT JOIN users u ON u.id=t.user_id
                   WHERE t.hash=? AND (t.expires IS NULL OR t.expires>?)""", h, now)
     if not t:
         return None
@@ -123,7 +135,7 @@ def resolve(token: str | None) -> Who | None:
         db.run("UPDATE tokens SET last_used=? WHERE hash=?", now, h)
     # Admin rights need a password login: a lost phone can't change the server.
     return Who(user_id=t["user_id"], name=t["name"] or t["label"] or "Home Assistant", kind=t["kind"],
-               admin=bool(t["admin"]) and t["kind"] == "web", token=h)
+               admin=bool(t["admin"]) and t["kind"] == "web", token=h, friend=t["role"] == "friend")
 
 
 def credentials(conn) -> tuple[str | None, bool]:
@@ -205,6 +217,51 @@ def places() -> list[Place]:
     return [Place(**p) for p in db.all("SELECT * FROM places ORDER BY name COLLATE NOCASE")]
 
 
+def public_url() -> str:
+    """The address phones use: set in the management page, or else in .env."""
+    r = db.one("SELECT value FROM kv WHERE key='public_url'")
+    return r["value"] if r else settings.PUBLIC_URL
+
+
+# ---- who may see whom
+# Family sees family. Friends see grown-up family, never each other, and never a child, unless an admin says otherwise.
+# Admins see everyone. Every route and live message goes through visible().
+
+def default_sees(viewer: dict, target: dict) -> bool:
+    if viewer["admin"] or viewer["id"] == target["id"]:
+        return True
+    if viewer["role"] == target["role"] == "friend":
+        return False
+    return viewer["role"] == target["role"] or not (viewer["child"] or target["child"])
+
+
+def visible(viewer: int | None) -> set[int]:
+    everyone = {u["id"]: u for u in db.all("SELECT id,role,child,admin FROM users")}
+    if viewer is None:  # Home Assistant, connected by an admin
+        return set(everyone)
+    me = everyone.get(viewer)
+    if not me:
+        return set()
+    rules = {} if me["admin"] else {r["target"]: r["allow"] for r in db.all("SELECT target,allow FROM sees WHERE viewer=?", viewer)}
+    return {i for i, u in everyone.items() if rules.get(i, default_sees(me, u)) or i == viewer}
+
+
+def need_visible(uid: int, who: Who):
+    """Someone you may not see looks exactly like someone who doesn't exist."""
+    if uid not in visible(who.user_id):
+        raise HTTPException(404, "No such person")
+
+
+def is_friend(uid: int | None) -> bool:
+    r = db.one("SELECT role FROM users WHERE id=?", uid) if uid is not None else None
+    return bool(r) and r["role"] == "friend"
+
+
+def places_for(viewer: int | None) -> list[Place]:
+    """Friends only learn the places marked for them, so nobody's school shows up by accident."""
+    return [p for p in places() if p.friends] if is_friend(viewer) else places()
+
+
 def load_fixes(uid: int, start: int, end: int, max_acc: float) -> list[Fix]:
     with db.lock:
         rows = db.c.execute(
@@ -213,9 +270,9 @@ def load_fixes(uid: int, start: int, end: int, max_acc: float) -> list[Fix]:
     return [Fix(*r) for r in rows]
 
 
-def person_state(uid: int, cfg: Config | None = None) -> dict | None:
+def person_state(uid: int, cfg: Config | None = None, viewer: int | None = None) -> dict | None:
     cfg = cfg or db.config()
-    u = db.one("SELECT id,name,color,avatar FROM users WHERE id=?", uid)
+    u = db.one("SELECT id,name,color,avatar,role,child FROM users WHERE id=?", uid)
     if not u:
         return None
     ph = db.one("SELECT * FROM phones WHERE user_id=?", uid) or {}
@@ -230,8 +287,8 @@ def person_state(uid: int, cfg: Config | None = None) -> dict | None:
     r = db.one("SELECT state FROM presence WHERE user_id=?", uid)
     if r and (s := json.loads(r["state"])).get("spot"):
         sp = s["spot"]
-        name = db.one("SELECT name FROM places WHERE id=?", sp["place_id"]) if sp["place_id"] else None
-        if name:
+        name = db.one("SELECT name,friends FROM places WHERE id=?", sp["place_id"]) if sp["place_id"] else None
+        if name and (name["friends"] or not is_friend(viewer)):
             spot = {"kind": "place", "place_id": sp["place_id"], "name": name["name"], "since": sp["start"]}
         elif sp["end"] - sp["start"] >= cfg.min_stay_s * 1000:
             spot = {"kind": "stop", "place_id": None, "name": None, "since": sp["start"]}
@@ -243,28 +300,34 @@ def person_state(uid: int, cfg: Config | None = None) -> dict | None:
                 "phone": ph.get("model"), "app_version": ph.get("app_version")}
 
 
-def sos_state(row: dict) -> dict:
+def sos_state(row: dict, viewer: int | None = None) -> dict:
     u = db.one("SELECT name FROM users WHERE id=?", row["user_id"])
     rec = db.all("""SELECT r.user_id, u.name, r.delivered, r.responding FROM sos_receipts r
                     JOIN users u ON u.id=r.user_id WHERE sos_id=? ORDER BY u.name""", row["id"])
+    seen = visible(viewer)
+    for r in rec:
+        if r["user_id"] not in seen:
+            r["name"] = "Someone"
     return row | {"name": u["name"] if u else "?", "people": rec}
 
 
-def active_sos() -> list[dict]:
-    return [sos_state(r) for r in db.all("SELECT * FROM sos WHERE ended IS NULL ORDER BY started")]
+def active_sos(viewer: int | None = None) -> list[dict]:
+    seen = visible(viewer)
+    return [sos_state(r, viewer) for r in db.all("SELECT * FROM sos WHERE ended IS NULL ORDER BY started") if r["user_id"] in seen]
 
 
 def public_config(cfg: Config) -> dict:
     return cfg.model_dump() | {"tile_attribution": settings.TILE_ATTRIBUTION, "app_name": settings.APP_NAME,
-                               "public_url": settings.PUBLIC_URL or None,
+                               "public_url": public_url() or None,
                                "place_search": settings.GEOCODER_URL.lower() != "off"}
 
 
-def full_state() -> dict:
-    cfg = db.config()
+def full_state(viewer: int | None) -> dict:
+    cfg, seen = db.config(), visible(viewer)
     return {"type": "state", "now": now_ms(), "version": VERSION, "config": public_config(cfg),
-            "people": [person_state(u["id"], cfg) for u in db.all("SELECT id FROM users ORDER BY id")],
-            "places": [vars(p) for p in places()], "sos": active_sos()}
+            "role": "friend" if is_friend(viewer) else "family",
+            "people": [person_state(i, cfg, viewer) for i in sorted(seen)],
+            "places": [vars(p) for p in places_for(viewer)], "sos": active_sos(viewer)}
 
 
 def apk_info() -> dict | None:
@@ -279,18 +342,21 @@ def apk_info() -> dict | None:
 
 def phone_sync(uid: int) -> dict:
     """Everything a phone must know. Sent on every upload too, so a dropped socket loses nothing."""
-    return {"config": public_config(db.config()), "sos": active_sos(), "app": apk_info(),
+    return {"config": public_config(db.config()), "sos": active_sos(uid), "app": apk_info(),
             "pings": db.all("SELECT id,from_name,created FROM pings WHERE to_user=? AND delivered IS NULL AND created>?",
                             uid, now_ms() - PING_TTL_MS)}
 
 
 def push_person(uid: int):
-    if p := person_state(uid):
-        hub.send({"type": "person", "person": p})
+    cfg = db.config()
+    for v in hub.viewers():
+        if uid in visible(v) and (p := person_state(uid, cfg, v)):
+            hub.show(v, {"type": "person", "person": p})
 
 
 def push_state():
-    hub.send(full_state())
+    for v in hub.viewers():
+        hub.show(v, full_state(v))
 
 
 def rebuild_presence():
@@ -328,7 +394,7 @@ def save_presence(uid, tracker: StayTracker, left, last_ts):
 
 Name = Field(min_length=1, max_length=40)
 Username = Field(min_length=2, max_length=40, pattern=r"^[A-Za-z0-9._@-]+$")
-Avatar = Field(None, pattern=r"^[a-z]{2,12}(-[0-9a-z]{1,16})?$")
+Avatar = Field(None, pattern=r"^[a-z]{2,12}(-[0-9a-z-]{1,40})?$")
 Password = Field(min_length=10, max_length=200)
 
 
@@ -350,10 +416,16 @@ def healthz():
     return {"ok": True}
 
 
+def server_id() -> str:
+    """Lets us tell this server from another one answering at the same name."""
+    db.run("INSERT OR IGNORE INTO kv VALUES('server_id',?)", secrets.token_hex(8))
+    return db.one("SELECT value FROM kv WHERE key='server_id'")["value"]
+
+
 @app.get("/api/info")
 def info():
     return {"app": "pring", "name": settings.APP_NAME, "version": VERSION,
-            "needs_setup": not db.one("SELECT 1 FROM users"), "apk": settings.APK_PATH.is_file()}
+            "needs_setup": not db.one("SELECT 1 FROM users"), "server_id": server_id(), "apk": settings.APK_PATH.is_file()}
 
 
 @app.post("/api/setup")
@@ -423,7 +495,7 @@ def change_password(b: PasswordChange, who: Who = Depends(person)):
 
 
 class Look(BaseModel):
-    avatar: str = Field(pattern=r"^[a-z]{2,12}(-[0-9a-z]{1,16})?$")
+    avatar: str = Field(pattern=r"^[a-z]{2,12}(-[0-9a-z-]{1,40})?$")
     color: str = Field(pattern="^#[0-9A-Fa-f]{6}$")
 
 
@@ -469,6 +541,7 @@ def set_photo(uid: int, b: Photo, who: Who = Depends(person)):
 
 @app.get("/api/people/{uid}/photo/{version}")
 def get_photo(uid: int, version: str, who: Who = Depends(signed_in)):
+    need_visible(uid, who)
     p = db.one("SELECT jpeg FROM photos WHERE user_id=? AND version=?", uid, version)
     if not p:
         raise HTTPException(404, "No such photo")
@@ -476,12 +549,13 @@ def get_photo(uid: int, version: str, who: Who = Depends(signed_in)):
 
 
 class CodeRequest(BaseModel):
+    invite: bool = False  # sent to someone elsewhere, so it lasts a week instead of half an hour
     origin: str = Field(pattern=r"^https?://[^\s/]+$", max_length=255)
 
 
-def make_code(kind: str, uid: int | None) -> str:
+def make_code(kind: str, uid: int | None, ttl=PAIR_MS) -> str:
     code = new_code()
-    db.run("INSERT INTO pair_codes VALUES(?,?,?,?)", digest(code), kind, uid, now_ms() + PAIR_MS)
+    db.run("INSERT INTO pair_codes VALUES(?,?,?,?)", digest(code), kind, uid, now_ms() + ttl)
     return code
 
 
@@ -490,16 +564,17 @@ def pair_code(uid: int, b: CodeRequest, who: Who = Depends(signed_in)):
     if not (who.admin or (who.kind == "web" and who.user_id == uid)):
         raise HTTPException(403, "You can only connect your own phone")
     need_person(uid)
-    code, server = make_code("device", uid), settings.PUBLIC_URL or b.origin
+    ttl = INVITE_MS if b.invite and who.admin else PAIR_MS
+    code, server = make_code("device", uid, ttl), public_url() or b.origin
     link = f"{server}/pair#{code}"
-    return {"code": code, "server": server, "link": link, "minutes": PAIR_MS // 60_000,
+    return {"code": code, "server": server, "link": link, "minutes": ttl // 60_000,
             "app_link": "pring://pair?" + urlencode({"server": server, "code": code}),
             "qr": segno.make(link, error="m").svg_data_uri(scale=6, border=2, dark="#24305E")}
 
 
 @app.post("/api/ha/pair-code")
 def ha_code(b: CodeRequest, who: Who = Depends(admin)):
-    return {"code": make_code("ha", None), "server": settings.PUBLIC_URL or b.origin, "minutes": PAIR_MS // 60_000}
+    return {"code": make_code("ha", None), "server": public_url() or b.origin, "minutes": PAIR_MS // 60_000}
 
 
 class Pair(BaseModel):
@@ -565,7 +640,7 @@ class Point(BaseModel):
 
 
 class Upload(BaseModel):
-    points: list[Point] = Field(max_length=500)
+    points: list[dict] = Field(max_length=500)  # checked one by one: a bad reading must not cost the good ones
     battery: int | None = Field(None, ge=0, le=100)
     charging: bool = False
     gps: str = Field("ok", pattern="^(ok|searching|off|no_permission)$")
@@ -575,7 +650,13 @@ class Upload(BaseModel):
 @app.post("/api/points")
 def upload(b: Upload, who: Who = Depends(phone)):
     uid, now, cfg = who.user_id, now_ms(), db.config()
-    pts = sorted((p for p in b.points if now - cfg.retention_days * DAY < p.ts < now + 120_000), key=lambda p: p.ts)
+    good = []
+    for raw in b.points:
+        with suppress(ValidationError):
+            good.append(Point(**raw))
+    if len(good) < len(b.points):
+        log.warning("Skipped %d unusable positions from %s", len(b.points) - len(good), who.name)
+    pts = sorted((p for p in good if now - cfg.retention_days * DAY < p.ts < now + 120_000), key=lambda p: p.ts)
     with db.tx():
         for p in pts:
             db.run("INSERT OR IGNORE INTO points VALUES(?,?,?,?,?,?,?,?,?)", uid, p.ts, p.lat, p.lon, p.acc,
@@ -607,19 +688,30 @@ def need_person(uid: int) -> dict:
 
 @app.get("/api/state")
 def state(who: Who = Depends(signed_in)):
-    return full_state()
+    return full_state(who.user_id)
+
+
+def tell(segs: list[dict], who: Who) -> list[dict]:
+    """Takes the names off places this viewer isn't told about."""
+    if who.friend:
+        known = {p.id for p in places_for(who.user_id)}
+        for s in segs:
+            if s.get("place_id") and s["place_id"] not in known:
+                s["place_id"] = s["name"] = None
+    return segs
 
 
 @app.get("/api/people/{uid}/history")
 def history(uid: int, start: int, end: int, who: Who = Depends(signed_in)):
-    need_person(uid)
+    need_visible(uid, who)
     if not 0 < end - start <= 7 * DAY:
         raise HTTPException(400, "Choose a range of up to 7 days")
     cfg = db.config()
     # Look back a day so a stay that began before the range keeps its real start and duration.
     fixes = load_fixes(uid, start - DAY, end, cfg.max_accuracy_m)
     segs = [s for s in timeline(fixes, places(), cfg.stay_radius_m, cfg.min_stay_s * 1000) if s["end"] >= start]
-    p = person_state(uid, cfg)
+    segs = tell(segs, who)
+    p = person_state(uid, cfg, who.user_id)
     if segs and segs[-1]["kind"] == "stay" and p["fix"] and p["fix"]["ts"] - segs[-1]["end"] < 120_000:
         segs[-1]["ongoing"] = True
         if p["spot"] and p["spot"]["kind"] != "moving" and p["spot"]["place_id"] == segs[-1]["place_id"]:
@@ -631,13 +723,13 @@ def history(uid: int, start: int, end: int, who: Who = Depends(signed_in)):
 @app.get("/api/people/{uid}/at")
 def at(uid: int, ts: int, who: Who = Depends(signed_in)):
     """Where someone was at one moment, and which stay or trip that moment belongs to."""
-    need_person(uid)
+    need_visible(uid, who)
     cfg = db.config()
     fixes = load_fixes(uid, ts - DAY, ts + DAY, cfg.max_accuracy_m)
     hit = locate(fixes, ts)
     if not hit:
         raise HTTPException(404, "There is no location from the day before that time")
-    segs = timeline(fixes, places(), cfg.stay_radius_m, cfg.min_stay_s * 1000)
+    segs = tell(timeline(fixes, places(), cfg.stay_radius_m, cfg.min_stay_s * 1000), who)
     return hit | {"segment": next((s for s in reversed(segs) if s["start"] <= ts <= s["end"]), None)}
 
 
@@ -648,11 +740,33 @@ class PersonIn(BaseModel):
     password: str | None = Field(None, min_length=10, max_length=200)
     admin: bool = False
     avatar: str | None = Avatar
+    role: str | None = Field(None, pattern="^(family|friend)$")  # left out = no change
+    child: bool | None = None
+    sees: list[int] | None = Field(None, max_length=500)  # for a friend: exactly who they may see
 
 
 @app.get("/api/people")
 def people(who: Who = Depends(admin)):
-    return db.all("SELECT id,name,username,admin,color,avatar,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
+    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
+    return [r | {"sees": sorted(visible(r["id"]) - {r["id"]})} for r in rows]
+
+
+def set_circle(uid: int, b: PersonIn, was: dict):
+    """Family or friend, child or not, and what that means for who sees whom."""
+    role, child = b.role or was["role"], int(was["child"] if b.child is None else b.child)
+    if role == "friend":
+        child = 0
+    db.run("UPDATE users SET role=?, child=? WHERE id=?", role, child, uid)
+    if role == "family":
+        db.run("DELETE FROM sees WHERE viewer=?", uid)
+    if child and not was["child"]:  # hidden from every friend from this moment, whatever was allowed before
+        db.run("DELETE FROM sees WHERE target=?", uid)
+    if role == "friend" and b.sees is not None:
+        me = db.one("SELECT id,role,child,admin FROM users WHERE id=?", uid)
+        db.run("DELETE FROM sees WHERE viewer=?", uid)
+        for t in db.all("SELECT id,role,child,admin FROM users WHERE id<>?", uid):
+            if default_sees(me, t) != (t["id"] in b.sees):
+                db.run("INSERT INTO sees VALUES(?,?,?)", uid, t["id"], t["id"] in b.sees)
 
 
 @app.post("/api/people")
@@ -663,11 +777,14 @@ def add_person(b: PersonIn, who: Who = Depends(admin)):
         raise HTTPException(400, "An admin needs a username and password")
     if b.username and db.one("SELECT 1 FROM users WHERE username=?", b.username):
         raise HTTPException(409, "That username is taken")
+    if b.admin and b.role == "friend":
+        raise HTTPException(400, "A friend can't be an admin, because admins see everyone")
     n = db.one("SELECT COUNT(*) n FROM users")["n"]
     color = b.color if "color" in b.model_fields_set else COLORS[n % len(COLORS)]
     uid = db.run("INSERT INTO users(name,username,pw_hash,admin,color,avatar,created) VALUES(?,?,?,?,?,?,?)", b.name.strip(),
                  b.username, hash_password(b.password) if b.password else None, b.admin, color,
                  b.avatar or AVATARS[n % len(AVATARS)], now_ms()).lastrowid
+    set_circle(uid, b, {"role": "family", "child": 0})
     push_state()
     return {"id": uid}
 
@@ -680,12 +797,15 @@ def edit_person(uid: int, b: PersonIn, who: Who = Depends(admin)):
         raise HTTPException(400, "You can't remove your own admin rights")
     if b.username and db.one("SELECT 1 FROM users WHERE username=? AND id<>?", b.username, uid):
         raise HTTPException(409, "That username is taken")
+    if b.admin and (b.role or old["role"]) == "friend":
+        raise HTTPException(400, "A friend can't be an admin, because admins see everyone")
     check_avatar(uid, b.avatar)
     pw = hash_password(b.password) if b.password else (old["pw_hash"] if b.username else None)
     if (b.username and not pw) or (b.admin and not b.username):
         raise HTTPException(400, "Browser sign-in needs both a username and a password")
     db.run("UPDATE users SET name=?,color=?,username=?,pw_hash=?,admin=?,avatar=? WHERE id=?",
            b.name.strip(), b.color, b.username, pw, b.admin, b.avatar or old["avatar"], uid)
+    set_circle(uid, b, old)
     if (b.password or not b.username) and uid != who.user_id:
         for t in db.all("SELECT hash FROM tokens WHERE user_id=? AND kind='web'", uid):
             revoke(t["hash"])
@@ -712,15 +832,61 @@ def disconnect_phone(uid: int, who: Who = Depends(admin)):
     return {"ok": True}
 
 
+def proxy_hint(r: Request) -> str | None:
+    """A proxy that isn't trusted yet hides https and everyone's real address from us."""
+    return client_ip(r) if r.headers.get("x-forwarded-proto") == "https" and r.url.scheme == "http" else None
+
+
+class PublicUrl(BaseModel):
+    url: str = Field(max_length=255)
+
+
+@app.put("/api/server/public-url")
+async def set_public_url(b: PublicUrl, request: Request, who: Who = Depends(admin)):
+    """Saves the address phones use, then tries it. Phones move to it by themselves."""
+    url = b.url.strip().rstrip("/")
+    if url and "://" not in url:
+        url = "https://" + url
+    parts = urlsplit(url)
+    if url and (parts.scheme not in ("http", "https") or not parts.hostname or parts.path or parts.query or parts.username):
+        raise HTTPException(400, "Enter just the address, such as https://pring.example.com")
+    db.run("INSERT OR REPLACE INTO kv VALUES('public_url',?)", url) if url else db.run("DELETE FROM kv WHERE key='public_url'")
+    await asyncio.to_thread(push_state)
+    if not public_url():
+        return {"url": None, "ok": True, "message": "Saved. Phones use whatever address you open this page with."}
+    ok, message = await try_public(public_url(), request)
+    return {"url": public_url(), "ok": ok, "message": message}
+
+
+async def try_public(url: str, request: Request) -> tuple[bool, str]:
+    try:
+        r = await request.app.state.http.get(url + "/api/info", follow_redirects=False)
+        if r.status_code in (301, 302, 307, 308):
+            return False, f"That address redirects to {r.headers.get('location', 'another one')}. Enter the final address."
+        if r.status_code != 200 or r.json().get("server_id") != await asyncio.to_thread(server_id):
+            return False, "Something answered there, but not this server. Check the host and port in your proxy."
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return False, "This server couldn't open that address itself. That can be normal on a home network; check it from a phone on mobile data."
+    try:
+        async with websockets.connect(url.replace("http", "ws", 1) + "/api/ws", open_timeout=8, proxy=None) as ws:
+            await ws.recv()
+    except websockets.ConnectionClosed as e:
+        if e.rcvd and e.rcvd.code == 4401:  # our own "sign in first": the connection got all the way through
+            return True, "It works, including live updates. Phones switch to it within a minute of being online."
+    except (OSError, asyncio.TimeoutError, websockets.WebSocketException):
+        pass
+    return False, "The address works, but live updates don't get through. Turn on Websockets Support for this host in your proxy."
+
+
 @app.get("/api/server")
-def server_status(who: Who = Depends(admin)):
+def server_status(request: Request, who: Who = Depends(admin)):
     def size(folder: Path, pattern: str) -> int:
         return sum(f.stat().st_size for f in folder.glob(pattern) if f.is_file())
     apk = settings.APK_PATH
     r = db.one("SELECT COUNT(*) n, MIN(ts) oldest FROM points")
     return {"version": VERSION, "positions": r["n"], "oldest": r["oldest"], "database_bytes": size(settings.DATA_DIR, "pring.db*"),
             "map_bytes": size(settings.DATA_DIR / "tiles", "*/*/*"), "apk_built": int(apk.stat().st_mtime * 1000) if apk.is_file() else None,
-            "public_url": settings.PUBLIC_URL or None, "app": apk_info()}
+            "public_url": public_url() or None, "app": apk_info(), "untrusted_proxy": proxy_hint(request)}
 
 
 @app.get("/api/ha/connections")
@@ -742,7 +908,8 @@ class PlaceIn(BaseModel):
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
     radius: float = Field(100, ge=30, le=5000)
-    icon: str | None = Field(None, pattern="^[a-z]{2,12}$")
+    icon: str | None = Field(None, pattern="^[a-z0-9-]{2,40}$")
+    friends: bool = False  # may friends see its name?
 
 
 PLACE_KINDS = {  # OpenStreetMap types -> our icons
@@ -810,7 +977,7 @@ def need_place(pid: int, who: Who):
     p = db.one("SELECT owner FROM places WHERE id=?", pid)
     if not p:
         raise HTTPException(404, "No such place")
-    if not who.admin and p["owner"] != who.user_id:
+    if who.friend or (not who.admin and p["owner"] != who.user_id):
         raise HTTPException(403, "Only an admin or the person who added this place can change it")
 
 
@@ -821,8 +988,10 @@ def places_changed():
 
 @app.post("/api/places")
 def add_place(b: PlaceIn, who: Who = Depends(person)):
-    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon,owner) VALUES(?,?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
-                 b.icon or guess_icon(b.name), who.user_id).lastrowid
+    if who.friend:
+        raise HTTPException(403, "Only family can add places")
+    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon,owner,friends) VALUES(?,?,?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
+                 b.icon or guess_icon(b.name), who.user_id, b.friends).lastrowid
     places_changed()
     return {"id": pid}
 
@@ -830,8 +999,8 @@ def add_place(b: PlaceIn, who: Who = Depends(person)):
 @app.put("/api/places/{pid}")
 def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
     need_place(pid, who)
-    if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon) WHERE id=?",
-                  b.name.strip(), b.lat, b.lon, b.radius, b.icon, pid).rowcount:
+    if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon), friends=? WHERE id=?",
+                  b.name.strip(), b.lat, b.lon, b.radius, b.icon, b.friends, pid).rowcount:
         raise HTTPException(404, "No such place")
     places_changed()
     return {"ok": True}
@@ -855,12 +1024,14 @@ def set_config(b: Config, who: Who = Depends(admin)):
 # ---------------------------------------------------------------- ping
 
 def push_ping(pid: str):
-    hub.send({"type": "ping_update", "ping": db.one("SELECT * FROM pings WHERE id=?", pid)})
+    p = db.one("SELECT * FROM pings WHERE id=?", pid)
+    for v in {p["from_user"], p["to_user"], None}:
+        hub.show(v, {"type": "ping_update", "ping": p})
 
 
 @app.post("/api/people/{uid}/ping")
 def ping(uid: int, who: Who = Depends(signed_in)):
-    need_person(uid)
+    need_visible(uid, who)
     if uid == who.user_id:
         raise HTTPException(400, "That's you")
     if not db.one("SELECT 1 FROM tokens WHERE user_id=? AND kind='device'", uid):
@@ -896,10 +1067,12 @@ class SosIn(BaseModel):
     acc: float | None = None
 
 
-def push_sos(sid: str) -> dict:
-    s = sos_state(db.one("SELECT * FROM sos WHERE id=?", sid))
-    hub.send({"type": "sos", "sos": s})
-    return s
+def push_sos(sid: str, who: Who) -> dict:
+    row = db.one("SELECT * FROM sos WHERE id=?", sid)
+    for v in hub.viewers():
+        if row["user_id"] in visible(v):
+            hub.show(v, {"type": "sos", "sos": sos_state(row, v)})
+    return sos_state(row, who.user_id)
 
 
 @app.post("/api/sos")
@@ -912,42 +1085,43 @@ def raise_sos(b: SosIn, who: Who = Depends(person)):
             db.one("SELECT id FROM sos WHERE user_id=? AND ended IS NULL", who.user_id)
         if not s:
             db.run("INSERT INTO sos VALUES(?,?,?,NULL,NULL,?,?,?)", b.id, who.user_id, now_ms(), b.lat, b.lon, b.acc)
-            db.run("""INSERT INTO sos_receipts(sos_id,user_id) SELECT ?, user_id FROM tokens
-                      WHERE kind='device' AND user_id<>?""", b.id, who.user_id)
+            for t in db.all("SELECT DISTINCT user_id FROM tokens WHERE kind='device' AND user_id<>?", who.user_id):
+                if who.user_id in visible(t["user_id"]):
+                    db.run("INSERT INTO sos_receipts(sos_id,user_id) VALUES(?,?)", b.id, t["user_id"])
             log.warning("SOS raised by %s", who.name)
-    return push_sos(s["id"] if s else b.id)
+    return push_sos(s["id"] if s else b.id, who)
 
 
 class SosReply(BaseModel):
     state: str = Field(pattern="^(delivered|responding)$")
 
 
-def need_sos(sid: str) -> dict:
+def need_sos(sid: str, who: Who) -> dict:
     s = db.one("SELECT * FROM sos WHERE id=?", sid)
-    if not s:
+    if not s or s["user_id"] not in visible(who.user_id):
         raise HTTPException(404, "No such alert")
     return s
 
 
 @app.post("/api/sos/{sid}/reply")
 def sos_reply(sid: str, b: SosReply, who: Who = Depends(person)):
-    s = need_sos(sid)
+    s = need_sos(sid, who)
     if s["user_id"] != who.user_id:
         now = now_ms()
         resp = now if b.state == "responding" else None
         db.run("""INSERT INTO sos_receipts VALUES(?,?,?,?) ON CONFLICT(sos_id,user_id) DO UPDATE SET
                   delivered=COALESCE(delivered,excluded.delivered), responding=COALESCE(responding,excluded.responding)""",
                sid, who.user_id, now, resp)
-    return push_sos(sid)
+    return push_sos(sid, who)
 
 
 @app.post("/api/sos/{sid}/end")
 def end_sos(sid: str, who: Who = Depends(person)):
-    s = need_sos(sid)
+    s = need_sos(sid, who)
     if s["user_id"] != who.user_id and not who.admin:
         raise HTTPException(403, "Only the person who called for help, or an admin, can end this")
     db.run("UPDATE sos SET ended=?, ended_by=? WHERE id=? AND ended IS NULL", now_ms(), who.name, sid)
-    return push_sos(sid)
+    return push_sos(sid, who)
 
 
 # ---------------------------------------------------------------- live socket
@@ -955,7 +1129,7 @@ def end_sos(sid: str, who: Who = Depends(person)):
 @app.websocket("/api/ws")
 async def ws(sock: WebSocket):
     token, cookie = credentials(sock)
-    if cookie and urlsplit(sock.headers.get("origin", "")).netloc != sock.headers.get("host"):
+    if token and cookie and urlsplit(sock.headers.get("origin", "")).netloc != sock.headers.get("host"):
         return await sock.close(4403)
     who = await asyncio.to_thread(resolve, token)
     if not who:
@@ -968,7 +1142,7 @@ async def ws(sock: WebSocket):
 
     async def pump():
         first = await asyncio.to_thread(phone_sync, who.user_id) | {"type": "sync"} if not view \
-            else await asyncio.to_thread(full_state)
+            else await asyncio.to_thread(full_state, who.user_id)
         await sock.send_json(first)
         while (msg := await c.queue.get()) is not None:
             # Phones only need commands; positions would just wake their radio.

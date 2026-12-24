@@ -10,7 +10,7 @@
 @media (prefers-color-scheme:dark){:root{
   --ink:#EEF3FF;--soft:#AAB6DA;--line:#34406F;--ground:#141B3A;--card:#202A52;
   --blue:#7DB8FF;--on-blue:#101838;--grass:#5FD39A;--on-grass:#0C2A1B;--sos:#FF8291;--wash:#2D3A6B;--lift:0 2px 4px #0006,0 14px 34px -8px #000a;color-scheme:dark}
-  .leaflet-tile-pane{filter:invert(1) hue-rotate(185deg) brightness(.92) contrast(.88) saturate(.55)}}
+  #map:not(.photo) .leaflet-tile-pane{filter:invert(1) hue-rotate(185deg) brightness(.92) contrast(.88) saturate(.55)}}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;overscroll-behavior:none}
 body{font:16px/1.45 Nunito,system-ui,sans-serif;color:var(--ink);background:var(--ground);display:flex;flex-direction:column;height:100dvh;-webkit-tap-highlight-color:transparent}
@@ -280,3 +280,10 @@ summary{font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:
 .scroll{scrollbar-gutter:stable}.where,.fresh,.batt,.facts dd{font-variant-numeric:tabular-nums}
 .placegroup{display:grid;gap:.3rem}.placegroup h2{padding:0 .6rem}.pick{display:flex;align-items:center;gap:.7rem;font-weight:600}.pick select{flex:1}
 .tools #follow[aria-pressed=true]{background:var(--blue);color:#fff}.tools [hidden]{display:none}
+.tools .layers:not([hidden]){position:absolute;right:54px;top:0;width:15rem;max-width:calc(100vw - 90px);display:grid;gap:4px;padding:8px;background:var(--card);border-radius:18px;box-shadow:var(--lift)}
+.tools .layers button{width:100%;min-height:52px;padding:6px 14px;display:grid;justify-content:start;justify-items:start;align-content:center;gap:0;text-align:left;box-shadow:none;border-radius:12px;background:none}.layers small{font-weight:400;color:var(--soft)}
+.tools .layers button[aria-pressed=true]{background:var(--blue);color:#fff}.layers button[aria-pressed=true] small{color:inherit}
+.settings .person.inline{grid-template-columns:auto 1fr auto}.settings .person.inline>button{grid-column:auto}
+.person.wraps{display:grid;grid-template-columns:auto 1fr}.person.wraps .row{grid-column:2;justify-content:flex-start}
+.row.snug{flex-wrap:nowrap;gap:.35rem}.row.snug button:not(.round){white-space:nowrap}
+.watch.one{grid-template-columns:1fr auto}.watch small{display:block;font-weight:400}

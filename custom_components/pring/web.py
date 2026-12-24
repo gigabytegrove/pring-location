@@ -35,7 +35,7 @@ class PringPictures(HomeAssistantView):
     url = "/api/pring/{entry_id}/{path:.+}"
     name = "api:pring:pictures"
     requires_auth = False
-    TILE = re.compile(r"tiles/\d{1,2}/\d{1,7}/\d{1,7}\.png")
+    TILE = re.compile(r"tiles/(?:photo/|hybrid/)?\d{1,2}/\d{1,7}/\d{1,7}\.png")
     FACE = re.compile(r"face/(\d+)/([0-9a-f]{12})")
 
     async def get(self, request: web.Request, entry_id: str, path: str) -> web.Response:
@@ -49,10 +49,11 @@ class PringPictures(HomeAssistantView):
             source, keep = f"api/people/{m[1]}/face/{m[2]}", 31536000
         else:
             return web.Response(status=404)
-        body = await entry.runtime_data.api.picture(source)
-        if body is None:
+        picture = await entry.runtime_data.api.picture(source)
+        if picture is None:
             return web.Response(status=404)
-        return web.Response(body=body, content_type="image/png", headers={"Cache-Control": f"private, max-age={keep}"})
+        body, kind, final = picture
+        return web.Response(body=body, content_type=kind, headers={"Cache-Control": f"private, max-age={keep if final else 60}", "X-Content-Type-Options": "nosniff"})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "pring/subscribe"})

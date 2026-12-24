@@ -165,6 +165,7 @@ object Engine {
         Updater.offered(j.optJSONObject("app")); move()
         j.optJSONArray("contacts")?.let { if (it.toString() != store.contacts.toString()) store.contacts = it }
         j.optJSONArray("notices")?.let(::notices)
+        j.optJSONArray("suggestions")?.let(::suggestions)
         j.optJSONArray("messages")?.let(::messages)
         j.getJSONArray("pings").each(::pinged)
         val active = ArrayList<JSONObject>().apply { j.getJSONArray("sos").each { add(it) } }
@@ -208,6 +209,13 @@ object Engine {
         if (ids.length() > 0) try { Net.post(store.server!!, store.token, "messages/seen", JSONObject().put("ids", ids)) }
         catch (e: IOException) { Log.w(TAG, "Message receipt not sent: ${e.message}") }
     }
+
+    private val suggested = HashSet<Long>()
+    private fun suggestions(list: JSONArray) = list.each { g ->
+        val id = g.getLong("id"); if (suggested.add(id)) Notify.suggest(g)
+        quietly { Net.post(store.server!!, store.token, "suggestions/$id", JSONObject().put("answer", "seen")) }
+    }
+    fun noPlace(id: Long) = handler.post { quietly { Net.post(store.server!!, store.token, "suggestions/$id", JSONObject().put("answer", "no")) } }
 
     fun offToday(person: Int) = handler.post { quietly { Net.send(store.server!!, store.token, "PUT", "people/$person/off", JSONObject().put("until", "today")) } }
 

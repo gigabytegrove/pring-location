@@ -120,6 +120,10 @@
     <string name="n_arriving">Arriving %1$s</string>
     <string name="n_arrived">%1$s arrived</string>
     <string name="n_speed">%1$s was going %2$s</string>
+    <string name="suggest_title">You\'ve been here %1$d times</string>
+    <string name="suggest_text">Create a place for it in Pring?</string>
+    <string name="suggest_yes">Create place</string>
+    <string name="suggest_no">No thanks</string>
     <string name="off_today">Off today</string>
     <string name="somewhere">the usual place</string>
     <string name="as_of">As of %1$s</string>

@@ -87,12 +87,13 @@ class Tiles(c: Context) {
     @Volatile private var failedAt = -RETRY
 
     /** The square itself, or an older copy, or a blown-up piece of a wider one. Null when the area was never seen. */
-    fun get(z: Int, x: Int, y: Int, online: Boolean, fetch: (String) -> ByteArray?): ByteArray? {
-        val f = File(dir, "$z/$x/$y")
+    fun get(z: Int, x: Int, y: Int, online: Boolean, layer: String = "", fetch: (String) -> Pair<ByteArray, Boolean>?): ByteArray? {
+        val f = File(dir, "$layer$z/$x/$y")
         if (f.isFile && System.currentTimeMillis() - f.lastModified() < FRESH) return f.readBytes()
         if (online || SystemClock.elapsedRealtime() - failedAt > RETRY) {
-            val got = fetch("$z/$x/$y")
+            val (got, draft) = fetch("$layer$z/$x/$y") ?: (null to false)
             if (got != null) {
+                if (draft) return got
                 f.parentFile!!.mkdirs()
                 val tmp = File(f.path + "." + Thread.currentThread().id)
                 tmp.writeBytes(got); tmp.renameTo(f)
@@ -100,12 +101,12 @@ class Tiles(c: Context) {
             }
             failedAt = SystemClock.elapsedRealtime()
         }
-        return if (f.isFile) f.readBytes() else enlarge(z, x, y)
+        return if (f.isFile) f.readBytes() else enlarge(z, x, y, layer)
     }
 
-    private fun enlarge(z: Int, x: Int, y: Int): ByteArray? {
+    private fun enlarge(z: Int, x: Int, y: Int, layer: String): ByteArray? {
         for (up in 1..minOf(5, z)) {
-            val f = File(dir, "${z - up}/${x shr up}/${y shr up}")
+            val f = File(dir, "$layer${z - up}/${x shr up}/${y shr up}")
             if (!f.isFile) continue
             val src = BitmapFactory.decodeFile(f.path) ?: continue
             val n = src.width shr up
@@ -214,7 +215,8 @@ class Bridge(private val store: Store, private val mirror: Mirror, private val q
         }
     }
     fun photo(path: String): ByteArray? = mirror.photo(path) { try { Net.get(store.server!!, store.token, path) } catch (_: IOException) { null } }
-    fun tile(tiles: Tiles, z: Int, x: Int, y: Int): ByteArray? = tiles.get(z, x, y, online) { p ->
-        try { Net.get(store.server!!, store.token, "/tiles/$p.png") } catch (_: IOException) { null }
+    /** layer: "" for streets, "photo/" or "hybrid/". */
+    fun tile(tiles: Tiles, z: Int, x: Int, y: Int, layer: String = ""): ByteArray? = tiles.get(z, x, y, online, layer) { p ->
+        try { Net.tile(store.server!!, store.token, "/tiles/$p.png") } catch (_: IOException) { null }
     }
 }

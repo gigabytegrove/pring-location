@@ -7,16 +7,22 @@ from typing import Any
 import voluptuous as vol
 from yarl import URL
 
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
 from homeassistant.const import CONF_TOKEN, CONF_URL
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PringApi, PringAuthError, PringError
-from .const import CONF_CODE, DOMAIN
+from .const import CONF_CODE, CONF_PANEL, DOMAIN
 
 
 class PringConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(entry: ConfigEntry) -> PringOptions:
+        return PringOptions()
 
     async def _pair(self, url: str, code: str) -> tuple[dict[str, Any] | None, dict[str, str]]:
         try:
@@ -79,3 +85,11 @@ class PringConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_update_reload_and_abort(entry, data_updates={CONF_TOKEN: res["token"]})
         return self.async_show_form(step_id="reauth_confirm", errors=errors,
                                     data_schema=vol.Schema({vol.Required(CONF_CODE): str}))
+
+
+class PringOptions(OptionsFlowWithReload):
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        return self.async_show_form(step_id="init", data_schema=vol.Schema(
+            {vol.Required(CONF_PANEL, default=self.config_entry.options.get(CONF_PANEL, True)): bool}))

@@ -27,34 +27,72 @@ object Updater {
     private const val HOUR = 3_600_000L
     @Volatile var waiting: JSONObject? = null; private set
     private val busy = AtomicBoolean()
+    @Volatile private var stage: String? = null
+    @Volatile private var byHand = false
+    /** Someone asked for it, here or on the server: don't wait for Wi-Fi or for the app to be closed. */
+    val forced get() = byHand || (waiting?.optLong("force") ?: 0L) != 0L
 
     /** The server says which build it has, on every upload. */
     fun offered(app: JSONObject?) {
         val s = Engine.store
         waiting = app?.takeIf { it.optInt("code") > BuildConfig.VERSION_CODE }
+        if (app == null) return // not built yet, or being built right now
         val code = waiting?.optInt("code") ?: 0
-        if (code != s.updateCode) { s.updateCode = code; s.updateSeen = System.currentTimeMillis(); s.updateTries = 0; s.updateTried = 0 }
+        if (code != s.updateCode) {
+            // The day of waiting for Wi-Fi counts from when this phone fell behind, not from each newer build.
+            if (s.updateCode <= BuildConfig.VERSION_CODE) s.updateSeen = System.currentTimeMillis()
+            s.updateCode = code; again()
+        }
+        val ask = waiting?.optLong("force") ?: 0L
+        if (ask != 0L && ask != s.updateAsk) { s.updateAsk = ask; again(); if (!Access.install(Engine.ctx)) Notify.allowUpdates() }
     }
+    private fun again() { Engine.store.apply { updateTries = 0; updateTried = 0; updateEnd = "" } }
 
-    /** Only when it won't get in the way: the app is closed, nobody needs help, and not over and over after a failure. */
-    fun ready(now: Long, metered: Boolean): Boolean {
+    /** What stands in the way, or null. A call for help always comes first. */
+    private fun blocker(now: Long, metered: Boolean): String? {
         val s = Engine.store
-        return waiting != null && s.config.optBoolean("auto_update", true) && Access.install(Engine.ctx) && Engine.visible == 0 &&
-            s.sosId == null && Engine.alerts.isEmpty() && (!metered || now - s.updateSeen > 24 * HOUR) &&
-            now - s.updateTried > (if (s.updateTries == 0) 0 else if (s.updateTries < 5) HOUR else 24 * HOUR)
-    }
-
-    fun consider(now: Boolean = false) = consider(System.currentTimeMillis(), now)
-    private fun consider(now: Long, asked: Boolean) {
-        val app = waiting ?: return
-        if (!ready(now, !asked && Engine.ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) || !busy.compareAndSet(false, true)) return
-        Engine.store.updateTried = now; Engine.store.updateTries++
-        thread(name = "pring-update") {
-            try { fetch(app)?.let { install(it, app.getInt("code")) } }
-            catch (e: Exception) { Log.w(TAG, "Update failed; trying again later", e) }
-            finally { busy.set(false) }
+        return when {
+            !Access.install(Engine.ctx) -> "permission"
+            s.sosId != null || Engine.alerts.isNotEmpty() || Crash.until != 0L -> "sos"
+            forced -> null
+            !s.config.optBoolean("auto_update", true) -> "off"
+            Engine.visible > 0 -> "open"
+            metered && now - s.updateSeen <= 24 * HOUR -> "wifi"
+            else -> null
         }
     }
+
+    /** Also not over and over after a failure. */
+    fun ready(now: Long, metered: Boolean): Boolean {
+        val s = Engine.store
+        return waiting != null && blocker(now, metered) == null &&
+            now - s.updateTried > (if (s.updateTries == 0) 0 else if (s.updateTries < 5) HOUR else 24 * HOUR)
+    }
+    private fun metered() = Engine.ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+
+    /** For the management page: why this phone still runs an older build. */
+    fun report(): JSONObject {
+        val end = Engine.store.updateEnd
+        val why = if (waiting == null) "current" else stage ?: blocker(System.currentTimeMillis(), metered()).let { b ->
+            if (b == "permission" || b == "sos" || end.isEmpty()) b ?: "soon" else end.substringBefore(':') }
+        return JSONObject().put("state", why).put("note", if (why == "failed") end.substringAfter(':').take(300) else "")
+    }
+
+    /** "Update now" on this phone. Runs on the engine thread. */
+    fun insist() { byHand = true; again(); consider() }
+
+    fun consider() {
+        val app = waiting ?: return; val now = System.currentTimeMillis()
+        if (!ready(now, metered()) || !busy.compareAndSet(false, true)) return
+        Engine.store.apply { updateTried = now; updateTries++; updateEnd = "" }
+        thread(name = "pring-update") {
+            try { at("downloading"); val f = fetch(app); if (f != null) install(f, app.getInt("code")) else ended("failed:The download was damaged") }
+            catch (e: Exception) { Log.w(TAG, "Update failed; trying again later", e); ended("failed:${e.message ?: e.javaClass.simpleName}") }
+            finally { byHand = false; busy.set(false) }
+        }
+    }
+    private fun at(s: String?) { stage = s; Engine.handler.post { Engine.upload() } }
+    fun ended(how: String) { Engine.store.updateEnd = how; at(null) }
 
     /** Downloads the build and keeps it only if it is exactly the one the server described. */
     fun fetch(app: JSONObject): File? {
@@ -78,9 +116,8 @@ object Updater {
         val info = c.packageManager.getPackageArchiveInfo(f.path, 0)
         @Suppress("DEPRECATION")
         if (info?.packageName != c.packageName || info.versionCode != code) { f.delete(); throw IOException("That isn't a newer build of this app") }
-        if (Engine.visible > 0 || Engine.store.sosId != null || Engine.alerts.isNotEmpty()) { // something came up while downloading
-            Engine.store.updateTried = 0; Engine.store.updateTries = 0; return
-        }
+        if (blocker(System.currentTimeMillis(), false) != null) { again(); at(null); return } // something came up while downloading
+        at("installing")
         val pi = c.packageManager.packageInstaller
         pi.mySessions.forEach { try { pi.abandonSession(it.sessionId) } catch (_: SecurityException) { } }
         val p = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -99,11 +136,21 @@ object Updater {
 /** Android's answer. After a silent update this process is replaced and BootReceiver starts sharing again. */
 class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        when (val st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> IntentCompat.getParcelableExtra(i, Intent.EXTRA_INTENT, Intent::class.java)?.let(Notify::update)
-            PackageInstaller.STATUS_SUCCESS -> Unit
-            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> Notify.attention(c.getString(R.string.update_key))
-            else -> Log.w("PringUpdate", "Android said $st: ${i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}")
+        val said = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+        val why = when (i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+            PackageInstaller.STATUS_SUCCESS -> return
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                IntentCompat.getParcelableExtra(i, Intent.EXTRA_INTENT, Intent::class.java)?.let {
+                    Notify.update(it); if (Engine.visible > 0) c.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                Updater.ended("confirm"); return
+            }
+            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> { Notify.attention(c.getString(R.string.update_key)); "It was signed with a different key" }
+            PackageInstaller.STATUS_FAILURE_BLOCKED -> "Android or a security app on the phone blocked it"
+            PackageInstaller.STATUS_FAILURE_ABORTED -> "It was cancelled on the phone"
+            PackageInstaller.STATUS_FAILURE_STORAGE -> "The phone is out of storage"
+            else -> "Android refused it"
         }
+        Log.w("PringUpdate", "$why: $said")
+        Updater.ended("failed:" + if (said.isEmpty()) why else "$why ($said)")
     }
 }

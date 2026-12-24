@@ -368,6 +368,25 @@ def apk_info() -> dict | None:
         return None
 
 
+def app_code(version: str | None) -> int:
+    """Phones report "1.5.0 (29909000)"; the number decides which is newer."""
+    m = re.search(r"\((\d+)\)", version or "")
+    return int(m[1]) if m else 0
+
+
+def device(uid: int) -> dict | None:
+    """One person's phone, for the management page."""
+    ph = db.one("SELECT * FROM phones WHERE user_id=?", uid)
+    if not ph or not db.one("SELECT 1 FROM tokens WHERE kind='device' AND user_id=?", uid):
+        return None
+    app, code = apk_info(), app_code(ph["app_version"])
+    behind = bool(app and code < app["code"])
+    return {"model": ph["model"], "version": (ph["app_version"] or "").split(" (")[0], "code": code, "last_seen": ph["last_seen"],
+            "battery": ph["battery"], "charging": bool(ph["charging"]), "latest": app and app["name"], "latest_code": app and app["code"],
+            "behind": behind, "asked": ph["up_ask"] if behind else None, "reports": ph["up_state"] is not None,
+            "state": ph["up_state"], "note": ph["up_note"], "state_at": ph["up_at"]}
+
+
 def notice_text(e: dict, viewer: int | None) -> dict:
     """An event in the shape screens and phones show it."""
     place = db.one("SELECT name,friends FROM places WHERE id=?", e["place_id"]) if e["place_id"] else None
@@ -417,10 +436,25 @@ def phone_sync(uid: int) -> dict:
     """Everything a phone must know. Sent on every upload too, so a dropped socket loses nothing."""
     waiting = db.all("""SELECT e.* FROM notices n JOIN events e ON e.id=n.event_id WHERE n.to_user=? AND n.delivered IS NULL
                         AND e.ts>? ORDER BY e.ts LIMIT 20""", uid, now_ms() - 2 * 3_600_000)
-    return {"config": public_config(db.config()), "sos": active_sos(uid), "app": apk_info(),
+    cfg, app = public_config(db.config()), apk_info()
+    ph = db.one("SELECT up_ask,app_version FROM phones WHERE user_id=?", uid)
+    if app and ph and ph["up_ask"] and app_code(ph["app_version"]) < app["code"]:
+        app["force"], cfg["auto_update"] = ph["up_ask"], True
+    return {"config": cfg, "sos": active_sos(uid), "app": app,
             "notices": [n for e in waiting if (n := may_know(e, uid))], "contacts": help_contacts(uid),
             "pings": db.all("SELECT id,from_name,created FROM pings WHERE to_user=? AND delivered IS NULL AND created>?",
                             uid, now_ms() - PING_TTL_MS)}
+
+
+def phone_messages(uid: int) -> list[dict]:
+    """What a phone's command socket gets. Apps before 1.5.1 don't know "force", but they try an update again at once when
+    the offer goes away and comes back. Done once per request, or every reconnect would start another download."""
+    msg = phone_sync(uid) | {"type": "sync"}
+    ph = db.one("SELECT up_ask,up_told,up_state FROM phones WHERE user_id=?", uid)
+    if msg["app"] and msg["app"].get("force") and ph["up_state"] is None and ph["up_told"] != ph["up_ask"]:
+        db.run("UPDATE phones SET up_told=up_ask WHERE user_id=?", uid)
+        return [msg | {"app": None}, msg]
+    return [msg]
 
 
 def push_person(uid: int):
@@ -679,7 +713,7 @@ def pair(b: Pair, request: Request):
             revoke(t["hash"])
         token = db.new_token("device", c["user_id"], b.label)
         db.run("INSERT INTO phones(user_id,model,app_version) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
-               "model=excluded.model, app_version=excluded.app_version, gps=NULL", c["user_id"], b.label, b.app_version)
+               "model=excluded.model, app_version=excluded.app_version, gps=NULL, up_ask=NULL, up_state=NULL, up_note=NULL", c["user_id"], b.label, b.app_version)
         u = db.one("SELECT name FROM users WHERE id=?", c["user_id"])
     push_person(c["user_id"])
     return {"token": token, "user_id": c["user_id"], "person": u["name"], "name": settings.APP_NAME} | phone_sync(c["user_id"])
@@ -724,7 +758,13 @@ class DriveEvent(BaseModel):
     value: float = Field(ge=0, le=100_000)
 
 
+class UpdateReport(BaseModel):
+    state: str = Field(pattern="^[a-z]{2,20}$")
+    note: str = Field("", max_length=300)
+
+
 class Upload(BaseModel):
+    update: UpdateReport | None = None  # what the app is doing about a newer build; missing before 1.5.1
     drive: list[DriveEvent] = Field([], max_length=200)
     points: list[dict] = Field(max_length=500)  # checked one by one: a bad reading must not cost the good ones
     battery: int | None = Field(None, ge=0, le=100)
@@ -774,7 +814,11 @@ def upload(b: Upload, who: Who = Depends(phone)):
                 low = 0
             elif b.battery <= cfg.low_battery_pct and not low:
                 low = 1
-        db.run("UPDATE phones SET low=?, quiet=0 WHERE user_id=?", low, uid)
+        db.run("UPDATE phones SET low=?, quiet=0, up_state=?, up_note=?, up_at=? WHERE user_id=?", low,
+               b.update and b.update.state, b.update and b.update.note, now, uid)
+        app = apk_info()
+        if app and app_code(b.app_version) >= app["code"]:
+            db.run("UPDATE phones SET up_ask=NULL WHERE user_id=? AND up_ask IS NOT NULL", uid)
     for kind, place, ts in news:
         happened(uid, kind, ts, place)
     if low and not before["low"]:
@@ -865,7 +909,7 @@ class PersonIn(BaseModel):
 @app.get("/api/people")
 def people(who: Who = Depends(admin)):
     rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
-    return [r | {"sees": sorted(visible(r["id"]) - {r["id"]})} for r in rows]
+    return [r | {"sees": sorted(visible(r["id"]) - {r["id"]}), "device": device(r["id"])} for r in rows]
 
 
 def set_circle(uid: int, b: PersonIn, was: dict):
@@ -942,6 +986,28 @@ def delete_person(uid: int, who: Who = Depends(admin)):
     db.run("DELETE FROM users WHERE id=?", uid)
     push_state()
     return {"ok": True}
+
+
+@app.get("/api/people/{uid}/phone")
+def phone_details(uid: int, who: Who = Depends(admin)):
+    need_person(uid)
+    if not (d := device(uid)):
+        raise HTTPException(404, "No phone is connected")
+    return d
+
+
+@app.post("/api/people/{uid}/phone/update")
+def force_update(uid: int, who: Who = Depends(admin)):
+    """Asks one phone to install the newest build now. Kept until the phone runs it, so it also reaches a phone that is offline."""
+    d = phone_details(uid, who)
+    if not d["latest"]:
+        raise HTTPException(409, "The app hasn't been built on this server yet. Run ./update.sh there first.")
+    if not d["behind"]:
+        raise HTTPException(409, f"This phone already has the newest version, {d['latest']}.")
+    db.run("UPDATE phones SET up_ask=? WHERE user_id=?", now_ms(), uid)
+    hub.send({"type": "update"}, user_id=uid, kind="device")
+    push_person(uid)
+    return device(uid)
 
 
 @app.delete("/api/people/{uid}/phone")
@@ -1307,17 +1373,18 @@ async def ws(sock: WebSocket):
     hub.clients.add(c)
 
     async def pump():
-        first = await asyncio.to_thread(phone_sync, who.user_id) | {"type": "sync"} if not view \
-            else await asyncio.to_thread(full_state, who.user_id)
-        await sock.send_json(first)
+        for first in [await asyncio.to_thread(full_state, who.user_id)] if view else await asyncio.to_thread(phone_messages, who.user_id):
+            await sock.send_json(first)
         while (msg := await c.queue.get()) is not None:
             # Phones only need commands; positions would just wake their radio.
-            if view and msg["type"] in ("ping", "notice"):
+            if view and msg["type"] in ("ping", "notice", "update"):
                 continue  # the phone's command socket handles ringing
-            if not view and msg["type"] not in ("ping", "sos", "state", "notice"):
+            if not view and msg["type"] not in ("ping", "sos", "state", "notice", "update"):
                 continue
-            if not view and msg["type"] == "state":
-                msg = await asyncio.to_thread(phone_sync, who.user_id) | {"type": "sync"}
+            if not view and msg["type"] in ("state", "update"):
+                for m in await asyncio.to_thread(phone_messages, who.user_id):
+                    await sock.send_json(m)
+                continue
             await sock.send_json(msg)
         still_valid = await asyncio.to_thread(resolve, token)
         await sock.close(1012 if still_valid else 4401)

@@ -113,6 +113,10 @@ object Notify {
     fun update(confirm: Intent) = post(UPDATE_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify).setAutoCancel(true)
         .setContentTitle(c.getString(R.string.update_ready)).setContentText(c.getString(R.string.update_tap))
         .setContentIntent(PendingIntent.getActivity(c, 8, confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
+    /** An admin asked for an update, but this phone may not install one yet. */
+    fun allowUpdates() = post(UPDATE_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify).setAutoCancel(true)
+        .setContentTitle(c.getString(R.string.update_ready)).setContentText(c.getString(R.string.update_allow))
+        .setContentIntent(open(PhoneActivity::class.java, 11)).build())
     fun updated() = NotificationManagerCompat.from(c).cancel(UPDATE_ID)
     fun clearAttention() = NotificationManagerCompat.from(c).cancel(ATTENTION_ID)
 }

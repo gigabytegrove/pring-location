@@ -30,6 +30,9 @@ class Store(ctx: Context) {
     var updateCode get() = p.getInt("up_code", 0); set(v) = p.edit { putInt("up_code", v) }
     var updateSeen get() = p.getLong("up_seen", 0); set(v) = p.edit { putLong("up_seen", v) }
     var updateTried get() = p.getLong("up_tried", 0); set(v) = p.edit { putLong("up_tried", v) }
+    /** The server's request to update now that was handled last, and how the last try ended: "confirm" or "failed:why". */
+    var updateAsk get() = p.getLong("up_ask", 0); set(v) = p.edit { putLong("up_ask", v) }
+    var updateEnd: String get() = p.getString("up_end", null).orEmpty(); set(v) = p.edit { putString("up_end", v) }
     var updateTries get() = p.getInt("up_tries", 0); set(v) = p.edit { putInt("up_tries", v) }
 
     var sosReason get() = str("sos_reason") ?: "help"; set(v) = put("sos_reason", v)

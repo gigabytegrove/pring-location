@@ -96,7 +96,7 @@ object Engine {
                 val (level, charging) = battery()
                 val (drives, lastDrive) = queue.drive()
                 val body = JSONObject().put("points", points).put("drive", drives).put("charging", charging).put("gps", gpsState())
-                    .put("app_version", Net.VERSION).apply { level?.let { put("battery", it) } }
+                    .put("app_version", Net.VERSION).put("update", Updater.report()).apply { level?.let { put("battery", it) } }
                 val reply = try { Net.post(server, token, "points", body) } catch (e: HttpError) {
                     if (e.code != 422) throw e
                     Log.e(TAG, "Server refused a batch of ${points.length()} locations; skipping it", e)
@@ -171,6 +171,7 @@ object Engine {
         gone.forEach { Notify.sosOver(it.getString("id"), it.getString("name"), null) }
         others.forEach(::incoming)
         if (others.isEmpty()) { Siren.stop(); if (store.silenced.isNotEmpty()) store.silenced = emptySet() }
+        if (Updater.forced) Updater.consider()
     }
 
     private fun oneSos(s: JSONObject) {

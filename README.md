@@ -159,7 +159,9 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 
 This pulls the newest version, rebuilds the app if it changed, and restarts the server. Existing data is upgraded on first start.
 
-**Phones update themselves.** Each one hears about a new build within seconds, downloads it on Wi-Fi (or on mobile data after a day), and installs it once the app is closed and nobody is calling for help. It needs **Update by itself** allowed in the app's setup list. On Android 12 and newer this is silent; older versions show a notification to tap. Turn it off for everyone under **Settings, Tracking**. **Settings, Family** shows which phones still have an update waiting.
+**Phones update themselves.** Each one hears about a new build within seconds, downloads it on Wi-Fi (or on mobile data after a day), and installs it once the app is closed and nobody is calling for help. It needs **Update by itself** allowed in the app's setup list. On Android 12 and newer this is silent; older versions show a notification to tap. Turn it off for everyone under **Settings, Tracking**. 
+
+**Force an update.** Under **Settings, Family and friends**, click someone's phone, then **Force update**. The phone starts at once, on mobile data and with the app open too; only a call for help comes first. A phone that is offline gets the request when it's back. The same window says what is in the way: a missing permission, a tap Android wants, or the reason an install failed. **Update by itself** must still be allowed on the phone. Apps older than 1.5.1 can't report back, and still need Wi-Fi and the app closed. If one stays behind, open `/download/pring.apk` at your server's address in the phone's browser and install it over the old app.
 
 Android accepts an update only if it is signed with the same key, so keep `signing/`.
 

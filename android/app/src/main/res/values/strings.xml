@@ -59,6 +59,7 @@
     <string name="version_waiting">App version %1$s. An update installs after you close the app.</string>
     <string name="update_ready">An update is ready</string>
     <string name="update_tap">Tap to install it</string>
+    <string name="update_allow">Tap, then allow \"Update by itself\"</string>
     <string name="update_key">An app update was signed with a different key, so Android refused it. Restore the server\'s signing folder and build again, or uninstall this app and install the new one.</string>
     <string name="allow">Allow</string>
     <string name="allow_x">Allow %1$s</string>

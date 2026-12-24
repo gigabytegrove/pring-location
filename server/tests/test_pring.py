@@ -1,3 +1,4 @@
+import json
 import time
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
@@ -258,6 +259,40 @@ def test_app_update_offer(c, monkeypatch, tmp_path):
     assert sync()["app"] == info and c.get("/download/pring.apk").content == b"12345"
     apk.write_bytes(b"123456")  # half-way through a new build
     assert sync()["app"] is None
+
+
+def test_force_update(c, monkeypatch, tmp_path):
+    apk = tmp_path / "pring.apk"
+    monkeypatch.setattr(settings, "APK_PATH", apk)
+    c.post("/api/people", json={"name": "Dana"}, headers=H)
+    me, dana = connect(c, 1), connect(c, 2)
+    up = lambda who, code, **k: c.post("/api/points", json={"points": [], "app_version": f"1.5.0 ({code})", **k}, headers=who).json()
+    up(dana, 100)
+    assert c.post("/api/people/2/phone/update", headers=H).status_code == 409  # nothing built
+    apk.write_bytes(b"new")
+    apk.with_suffix(".json").write_text(json.dumps({"code": 200, "name": "1.5.1", "sha256": "ab", "size": 3}))
+    assert c.put("/api/config", json={"auto_update": False}, headers=H).status_code == 200
+    assert "force" not in up(dana, 100)["app"]
+    assert c.post("/api/people/2/phone/update", headers=dana).status_code == 403
+    with socket(c, dana) as ws:
+        assert ws.receive_json()["app"]["code"] == 200
+        d = c.post("/api/people/2/phone/update", headers=H).json()
+        assert d["behind"] and d["asked"] and not d["reports"]
+        # An older app: the offer goes away and comes back, once.
+        while (m := ws.receive_json())["app"] is not None:
+            pass
+        assert (m := ws.receive_json())["app"]["force"] == d["asked"] and m["config"]["auto_update"] is True
+    with socket(c, dana) as ws:
+        assert ws.receive_json()["app"]["force"] == d["asked"]
+    assert "force" not in up(me, 100)["app"]  # only the phone that was picked
+    assert up(dana, 100, update={"state": "failed", "note": "Out of storage"})["app"]["force"] == d["asked"]
+    d = next(p for p in c.get("/api/people", headers=H).json() if p["id"] == 2)["device"]
+    assert (d["state"], d["note"], d["reports"]) == ("failed", "Out of storage", True)
+    r = up(dana, 200, update={"state": "current"})
+    assert "force" not in r["app"] and r["config"]["auto_update"] is False
+    d = c.get("/api/people/2/phone", headers=H).json()
+    assert not d["behind"] and d["asked"] is None
+    assert c.post("/api/people/2/phone/update", headers=H).status_code == 409
 
 
 def test_members_change_only_their_own_places(c):

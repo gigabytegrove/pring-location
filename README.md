@@ -1,4 +1,23 @@
-# Pring
+<p align="center">
+  <img src="server/static/icon.svg" alt="Pring logo" width="140">
+</p>
+
+<h1 align="center">Pring</h1>
+
+<!-- GIGABYTE GROVE REPOSITORY BADGES START -->
+<p align="center">
+  <a href="https://github.com/gigabytegrove/pring-location"><img alt="GitHub repository" src="https://img.shields.io/badge/GitHub-Repository-181717?logo=github&logoColor=white"></a>
+  <a href="https://github.com/gigabytegrove/pring-location/stargazers"><img alt="GitHub stars" src="https://img.shields.io/badge/GitHub-Stars-181717?logo=github"></a>
+  <a href="https://github.com/gigabytegrove/pring-location/issues"><img alt="Issues" src="https://img.shields.io/badge/Issues-View-555555?logo=github"></a>
+  <a href="https://github.com/gigabytegrove/pring-location/releases"><img alt="Releases" src="https://img.shields.io/badge/Releases-View-555555?logo=github"></a>
+  <a href="https://paypal.me/gigabytegrove"><img alt="Donate via PayPal" src="https://img.shields.io/badge/Donate-PayPal-0070BA?logo=paypal&logoColor=white"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/gigabytegrove/pring-location">Repository</a> · <a href="https://github.com/gigabytegrove/pring-location/stargazers">Stars</a> · <a href="https://github.com/gigabytegrove/pring-location/issues">Issues</a> · <a href="https://github.com/gigabytegrove/pring-location/releases">Releases</a> · <a href="https://paypal.me/gigabytegrove">Donate via PayPal</a>
+</p>
+<!-- GIGABYTE GROVE REPOSITORY BADGES END -->
+
+<p align="center"><strong>Family location sharing on your own server.</strong></p>
 
 Self-hosted family location sharing: a Docker server with a web map, an Android app, and a Home Assistant integration. Locations go from your phones to your server. The one exception is looking up the street address of unnamed stops, which you can turn off.
 

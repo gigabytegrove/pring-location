@@ -61,17 +61,33 @@ Phones need to reach the server wherever they are. Use a VPN such as Tailscale o
 | Access List | Publicly accessible. A password there blocks the phones; Pring has its own sign-in |
 | SSL | A certificate, with Force SSL on |
 
-Then open `/manage`, and under **Server** enter `https://pring.gigabytegrove.net` as the address for phones and choose **Save and test**. It tells you if the proxy isn't passing live updates. Last, set the proxy's address in `.env` and run `docker compose up -d pring`:
-
-```sh
-PRING_TRUSTED_PROXIES=192.168.1.20    # the proxy's address as Pring sees it; ranges such as 172.16.0.0/12 work too
-```
+Then open `/manage`, and under **Server** enter `https://pring.gigabytegrove.net` as the address for phones and choose **Save and test**. It tells you if the proxy isn't passing live updates. Last, open the page through that address: in the same section, press the button that offers to trust your proxy. It counts at once, without a restart.
 
 Phones that were connected through a home address switch to the public one by themselves once they can reach it. You can also do it by hand in the app, under **Settings, This phone, Server address**. The app saves the new address only if it leads to the same server. In Home Assistant, use **Reconfigure** on the Pring integration. It has to work from inside your home network too.
 
 ## Managing it
 
 Open `http://your-server:8420/manage` for people, phones, tracking, Home Assistant, server status and passwords. It is part of the same container; there is nothing else to install. Only admins who sign in with a password can change settings. In the app, admins find the same settings under **Settings, Server settings**: your password opens them for 30 minutes. Anyone can add a place, but only an admin or the person who added it can change or delete it.
+
+## Keeping strangers out
+
+**Settings, Security** shows admins what still needs doing, every browser that is signed in, and who signed in or tried to.
+
+- **Two-step sign-in.** Turn it on under **Settings, My sign-in** with any authenticator app. Save the recovery codes. Admins should all have it, since they can see everything. The phone app doesn't ask for codes: the phone is the second step.
+- **Trust your proxy** under **Server**. Until then every visitor seems to come from the proxy, and sign-ins aren't marked as https-only.
+- **Passwords only over https.** Turn it on under **Security** once the https address works. Phones and Home Assistant don't sign in with passwords, so nothing changes for them.
+- **Guessing** is stopped after 10 wrong passwords in 5 minutes, and 40 a day from one address. Browsers you've used before still work during an attack. You get a message in Pring about sign-ins from a new browser and about repeated wrong passwords.
+- **Browsers are signed out** after 30 days without use, after 90 days in any case, and when the password changes.
+
+Locked out? On the server:
+
+```sh
+docker compose exec pring python -m app.rescue password brad       # new password, and every browser signed out
+docker compose exec pring python -m app.rescue two-step-off brad   # lost the authenticator and the recovery codes
+docker compose exec pring python -m app.rescue reset-access        # allow http again, forget the proxies set in the web page
+```
+
+Refused sign-ins are also in `docker compose logs pring` as `Sign-in refused from <address>`, for tools such as fail2ban. Your router should forward only the proxy's port 443, never 8420.
 
 ## Alerts and driving
 

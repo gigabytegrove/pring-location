@@ -25,6 +25,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     cap_add: [DAC_OVERRIDE]
+    pids_limit: 256
 
   # Builds the Android app:  docker compose run --rm --build apk
   apk:

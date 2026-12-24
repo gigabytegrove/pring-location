@@ -765,3 +765,206 @@ def test_one_version_everywhere():
     from app import VERSION
     root = Path(main.__file__).parent.parent
     assert json.loads((root / "static/version.json").read_text())["version"] == VERSION
+
+
+# ---------------------------------------------------------------- keeping strangers out
+
+OPEN = {"/healthz", "/api/info", "/api/setup", "/api/login", "/api/pair", "/download/pring.apk", "/", "/manage", "/pair"}
+
+
+def routes():
+    from fastapi.routing import APIRoute
+    return [(m, r.path, r) for r in main.app.routes if isinstance(r, APIRoute) for m in sorted(r.methods - {"HEAD"})]
+
+
+def needs(route, what) -> bool:
+    def walk(d):
+        return d.call is what or any(walk(x) for x in d.dependencies)
+    return walk(route.dependant)
+
+
+def test_every_route_is_guarded(c):
+    """A new route that forgets to ask who is calling fails here."""
+    sam = c.post("/api/people", json={"name": "Sam", "username": "sam", "password": "correct horse 2"}).json()["id"]
+    phone, anon, web = connect(c, sam), TestClient(main.app, headers=H), TestClient(main.app, headers=H)
+    assert web.post("/api/login", json={"username": "sam", "password": "correct horse 2"}).json()["ok"]
+    found = routes()
+    assert len(found) > 60
+    for method, path, r in found:
+        url = path.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0").replace("{name}", "x").replace("{uid}", "1").replace("{", "").replace("}", "")
+        if path in OPEN:
+            continue
+        assert needs(r, main.signed_in), path
+        assert anon.request(method, url).status_code == 401, (method, path)
+        assert anon.request(method, url, headers={"Authorization": "Bearer nonsense"}).status_code == 401, (method, path)
+        if needs(r, main.admin):  # refused before the input is even looked at
+            assert web.request(method, url).status_code == 403 and c.request(method, url, headers=phone).status_code == 403, (method, path)
+    admin_only = {p for _, p, r in found if needs(r, main.admin)}
+    assert {"/api/security", "/api/server", "/api/server/proxies", "/api/server/https-only", "/api/config", "/api/people", "/api/backups/{name}", "/api/ha/pair-code"} <= admin_only
+
+
+def via(host, https=True, client="203.0.113.9"):
+    """A visitor whose request reaches us from this address, with a proxy's headers."""
+    x = TestClient(main.app, headers=H | {"X-Forwarded-Proto": "https" if https else "http", "X-Forwarded-For": client}, client=(host, 5000))
+    return x
+
+
+def test_trusting_a_proxy_in_the_ui(c):
+    p = via("192.168.0.17")
+    r = p.post("/api/login", json={"username": "brad", "password": "correct horse"})
+    assert "secure" not in r.headers["set-cookie"].lower() and "strict-transport-security" not in r.headers
+    s = p.get("/api/server").json()
+    assert s["untrusted_proxy"] == "192.168.0.17" and s["proxies"] == ["127.0.0.1"] and p.get("/api/security").json()["you"] == "192.168.0.17"
+    for bad in ("0.0.0.0/0", "192.0.0.0/4", "npm.local", "::/0"):
+        assert p.put("/api/server/proxies", json={"proxies": [bad]}).status_code == 400
+    assert p.put("/api/server/proxies", json={"proxies": ["127.0.0.1", "192.168.0.17", "192.168.0.17"]}).json() == {"proxies": ["127.0.0.1", "192.168.0.17"]}
+    # At once, without a restart: https is recognized, the visitor's own address shows, and the cookie from before becomes a secure one.
+    r = p.get("/api/me")
+    assert "secure" in r.headers["set-cookie"].lower() and r.headers["strict-transport-security"]
+    s = p.get("/api/security").json() if p.cookies else None
+    q = {"Authorization": "", "Cookie": "pring=" + r.headers["set-cookie"].split("pring=")[1].split(";")[0]}
+    s = p.get("/api/security", headers=q).json()
+    assert s["https"] and s["untrusted_proxy"] is None and s["you"] == "203.0.113.9"
+    # What a visitor writes in front of the proxy's own entry is ignored, and so is everything from an address that isn't on the list.
+    assert p.get("/api/security", headers=q | {"X-Forwarded-For": "1.2.3.4, 203.0.113.50"}).json()["you"] == "203.0.113.50"
+    s = via("192.168.0.99").get("/api/security", headers=q).json()
+    assert not s["https"] and s["you"] == "192.168.0.99" and s["untrusted_proxy"] == "192.168.0.99"
+    # Kept after a restart, and it wins over .env.
+    main.access.Gate.load([])
+    main.access.Gate.load(main.proxies())
+    assert main.access.Gate.trusts("192.168.0.17") and main.access.Gate.trusts("::ffff:192.168.0.17") and not main.access.Gate.trusts("192.168.0.18")
+
+
+def test_guessing(c):
+    phone = connect(c, 1)
+    anon = lambda ip="198.51.100.1": TestClient(main.app, headers=H, client=(ip, 1))
+    wrong, right = {"username": "brad", "password": "bad"}, {"username": "brad", "password": "correct horse"}
+    a = anon()
+    assert [a.post("/api/login", json=wrong).status_code for _ in range(12)] == [401] * 10 + [429] * 2
+    r = a.post("/api/login", json=right)
+    assert r.status_code == 429 and int(r.headers["retry-after"]) > 200
+    # Another address doesn't help against the same account, but the owner's own browser still gets in.
+    assert anon("198.51.100.2").post("/api/login", json=right).status_code == 429
+    own = TestClient(main.app, headers=H, cookies={"pring_browser": c.cookies["pring_browser"]})
+    assert own.post("/api/login", json=right).json() == {"ok": True}
+    # The owner is told once, on their phone; the log shows it without repeating it for every try.
+    texts = [m["text"] for m in c.post("/api/points", json={"points": []}, headers=phone).json()["messages"]]
+    assert len(texts) == 1 and "198.51.100.1" in texts[0]
+    log = [x["what"] for x in c.get("/api/security").json()["log"]]
+    assert log.count("wrong") == 10 and log.count("blocked") == 2 and log[0] == "signed_in"  # one per address
+    # One IPv6 visitor has billions of addresses, but one /64.
+    main.attempts.clear()
+    for i in range(10):
+        anon(f"2001:db8:1:2::{i:x}").post("/api/login", json={"username": f"x{i}", "password": "bad"})
+    assert anon("2001:db8:1:2:ffff::1").post("/api/login", json={"username": "xx", "password": "bad"}).status_code == 429
+    assert anon("2001:db8:1:3::1").post("/api/login", json={"username": "xx", "password": "bad"}).status_code == 401
+    # Success gives the attempt back: signing in often isn't guessing.
+    main.attempts.clear()
+    b = anon("198.51.100.7")
+    assert all(b.post("/api/login", json=right).status_code == 200 for _ in range(15))
+
+
+def test_two_step(c, monkeypatch):
+    A, right = main.access, {"username": "brad", "password": "correct horse"}
+    assert A.code_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59 // 30) == "287082"  # from RFC 6238
+    clock = [time.time()]
+    monkeypatch.setattr(A.time, "time", lambda: clock[0])
+    other = TestClient(main.app, headers=H)
+    other.post("/api/login", json=right)
+    assert c.post("/api/me/two-step", json={"password": "nope"}).status_code == 403
+    secret = c.post("/api/me/two-step", json={"password": "correct horse"}).json()["secret"].replace(" ", "")
+    code = lambda: A.code_at(secret, int(clock[0]) // 30)
+    assert other.post("/api/login", json=right).json() == {"ok": True}  # not on until a code proves it works
+    assert c.post("/api/me/two-step/confirm", json={"code": "000000" if code() != "000000" else "111111"}).status_code == 400
+    codes = c.post("/api/me/two-step/confirm", json={"code": code()}).json()["codes"]
+    assert len(set(codes)) == 8 and other.get("/api/me").status_code == 401 and c.get("/api/me").status_code == 200
+
+    new = TestClient(main.app, headers=H)
+    assert new.post("/api/login", json=right).json() == {"ok": False, "need_code": True} and "pring" not in new.cookies
+    assert new.post("/api/login", json=right | {"code": code()}).status_code == 401  # used when turning it on
+    clock[0] += 60
+    assert new.post("/api/login", json=right | {"password": "bad", "code": code()}).status_code == 401
+    assert new.post("/api/login", json=right | {"code": code()}).json() == {"ok": True}
+    assert new.post("/api/login", json=right | {"code": code()}).status_code == 401  # each code works once
+    assert new.post("/api/login", json=right | {"code": codes[0].upper().replace("-", " ")}).json() == {"ok": True}
+    assert new.post("/api/login", json=right | {"code": codes[0]}).status_code == 401
+    assert c.get("/api/me/access").json()["recovery_left"] == 7
+    assert "totp" not in c.get("/api/people").text and secret not in c.get("/api/people").text
+    assert c.delete("/api/people/1/two-step").status_code == 400
+    assert c.post("/api/me/two-step/off", json={"password": "correct horse"}).status_code == 200
+    assert TestClient(main.app, headers=H).post("/api/login", json=right).json() == {"ok": True}
+
+
+def test_sessions(c):
+    sam = c.post("/api/people", json={"name": "Sam", "username": "sam", "password": "correct horse 2"}).json()["id"]
+    phone = connect(c, sam)
+    web = TestClient(main.app, headers=H | {"user-agent": "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/140.0 Safari/537.36"})
+    web.post("/api/login", json={"username": "sam", "password": "correct horse 2"})
+    assert "Chrome on Windows" in c.post("/api/points", json={"points": []}, headers=phone).json()["messages"][0]["text"]
+    mine = web.get("/api/me/access").json()["sessions"]
+    assert [(x["label"], x["current"]) for x in mine] == [("Chrome on Windows", True)]
+    everyone = c.get("/api/security").json()["sessions"]
+    assert {x["name"] for x in everyone} == {"Brad", "Sam"}
+    brads = next(x["id"] for x in everyone if x["name"] == "Brad")
+    assert web.delete(f"/api/sessions/{brads}").status_code == 404 and c.get("/api/me").status_code == 200
+    assert c.delete(f"/api/sessions/{mine[0]['id']}").status_code == 200 and web.get("/api/me").status_code == 401
+    assert c.post("/api/points", json={"points": []}, headers=phone).status_code == 200  # phones aren't affected
+    # Unused for a month
+    web.post("/api/login", json={"username": "sam", "password": "correct horse 2"})
+    main.db.run("UPDATE tokens SET last_used=last_used-31*86400000 WHERE user_id=? AND kind='web'", sam)
+    assert web.get("/api/me").status_code == 401
+
+
+def test_open_connection_ends_with_its_sign_in(c, monkeypatch):
+    monkeypatch.setattr(main, "RECHECK_S", 0.2)
+    with socket(c, {"Origin": "http://testserver"}) as ws:
+        assert ws.receive_json()["type"] == "state"
+        main.db.run("UPDATE tokens SET expires=1 WHERE kind='web'")
+        from starlette.websockets import WebSocketDisconnect
+        with pytest.raises(WebSocketDisconnect) as e:
+            while True:
+                ws.receive_json()
+        assert e.value.code == 4401
+
+
+def test_https_only_and_limits(c):
+    assert c.put("/api/server/https-only", json={"on": True}).status_code == 409
+    safe = TestClient(main.app, base_url="https://testserver", headers=H)
+    login = {"username": "brad", "password": "correct horse"}
+    safe.post("/api/login", json=login)
+    assert safe.put("/api/server/https-only", json={"on": True}).status_code == 200
+    r = TestClient(main.app, headers=H).post("/api/login", json=login)
+    assert r.status_code == 403 and "https" in r.json()["detail"]
+    assert TestClient(main.app, base_url="https://testserver", headers=H).post("/api/login", json=login).status_code == 200
+    # Requests without end
+    assert c.post("/api/login", content=b"x" * (main.access.MAX_BODY + 1)).status_code == 413
+    assert c.post("/api/login", content=(b"x" * 65536 for _ in range(40)), headers={"Content-Type": "application/json"}).status_code in (400, 413)
+    for pw in ("password123", "aaaaaaaaaaaa", "1234567890", "brad-is-great"):
+        assert c.post("/api/me/password", json={"current": "correct horse", "new": pw}).status_code == 400, pw
+        main.attempts.clear()
+    assert "version" not in c.get("/api/info").json()
+
+
+def test_routines_follow_who_sees_whom(c):
+    a, b = (c.post("/api/people", json={"name": n, "username": n.lower(), "password": "correct horse 2"}).json()["id"] for n in ("Ann", "Bob"))
+    place = c.post("/api/places", json={"name": "Work", "lat": 40, "lon": -75}).json()["id"]
+    c.post("/api/routines", json={"user_id": b, "place_id": place, "days": [0], "by_min": 500})
+    ann = TestClient(main.app, headers=H)
+    ann.post("/api/login", json={"username": "ann", "password": "correct horse 2"})
+    assert len(ann.get("/api/routines").json()) == 1
+    c.put(f"/api/people/{a}", json={"name": "Ann", "username": "ann", "sees": [1]})
+    assert ann.get("/api/routines").json() == [] and len(c.get("/api/routines").json()) == 1
+
+
+def test_rescue(c):
+    from app import rescue
+    main.db.run("UPDATE users SET totp='x'")
+    assert "Brad" not in rescue.main(["two-step-off", "nobody"]) and main.db.one("SELECT totp FROM users")["totp"]
+    assert "just the password" in rescue.main(["two-step-off", "BRAD"]) and main.db.one("SELECT totp FROM users")["totp"] is None
+    assert "Nothing was changed" in rescue.main(["password", "brad"], ask=lambda _: "short")
+    assert rescue.main(["password", "brad"], ask=lambda _: "purple tractor lamp") == "Password changed."
+    assert c.get("/api/me").status_code == 401
+    assert c.post("/api/login", json={"username": "brad", "password": "purple tractor lamp"}).status_code == 200
+    main.db.run("INSERT INTO kv VALUES('https_only','1')")
+    rescue.main(["reset-access"])
+    assert not main.flag("https_only") and "sign-out-all" in rescue.main([])

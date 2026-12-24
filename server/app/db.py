@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS tokens(
   hash TEXT PRIMARY KEY, kind TEXT NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   label TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER);
+CREATE TABLE IF NOT EXISTS browsers(
+  hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, last_used INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS access_log(
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, what TEXT NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  ip TEXT NOT NULL, agent TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS pair_codes(
   hash TEXT PRIMARY KEY, kind TEXT NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   expires INTEGER NOT NULL);
@@ -112,14 +117,22 @@ def digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+slow = threading.BoundedSemaphore(2)  # each check takes 32 MB on purpose; a flood of them mustn't take all the memory
+
+
+def stretch(pw: str, salt: bytes) -> str:
+    with slow:
+        return hashlib.scrypt(pw.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=2**26).hex()
+
+
 def hash_password(pw: str) -> str:
     salt = os.urandom(16)
-    return salt.hex() + "$" + hashlib.scrypt(pw.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=2**26).hex()
+    return salt.hex() + "$" + stretch(pw, salt)
 
 
 def check_password(pw: str, stored: str | None) -> bool:
     salt, _, want = (stored or "00" * 16 + "$").partition("$")
-    got = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**15, r=8, p=1, maxmem=2**26).hex()
+    got = stretch(pw, bytes.fromhex(salt))
     return hmac.compare_digest(got, want) and stored is not None
 
 
@@ -161,7 +174,10 @@ class DB:
                                   ("pings", "loud", "INTEGER NOT NULL DEFAULT 0"), ("pings", "message", "TEXT NOT NULL DEFAULT ''"),
                                   ("pings", "stopped", "INTEGER"), ("events", "note", "TEXT"),
                                   ("users", "speed_limit", "REAL"), ("users", "off_until", "TEXT NOT NULL DEFAULT ''"),
-                                  ("sos", "reason", "TEXT NOT NULL DEFAULT 'help'")):
+                                  ("sos", "reason", "TEXT NOT NULL DEFAULT 'help'"), ("tokens", "ip", "TEXT NOT NULL DEFAULT ''"),
+                                  # Two-step sign-in: the secret, one being set up, the last code used, and hashes of the recovery codes.
+                                  ("users", "totp", "TEXT"), ("users", "totp_new", "TEXT"), ("users", "totp_step", "INTEGER NOT NULL DEFAULT 0"),
+                                  ("users", "recovery", "TEXT NOT NULL DEFAULT '[]'")):
             if name not in columns(table):
                 self.c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
         if "friends" not in columns("places"):
@@ -216,8 +232,8 @@ class DB:
     def save_config(self, cfg: Config):
         self.run("INSERT OR REPLACE INTO kv VALUES('config',?)", cfg.model_dump_json())
 
-    def new_token(self, kind: str, user_id: int | None, label="", ttl_ms: int | None = None) -> str:
+    def new_token(self, kind: str, user_id: int | None, label="", ttl_ms: int | None = None, ip="") -> str:
         t, now = secrets.token_urlsafe(32), now_ms()
-        self.run("INSERT INTO tokens VALUES(?,?,?,?,?,?,?)", digest(t), kind, user_id, label, now, now,
-                 now + ttl_ms if ttl_ms else None)
+        self.run("INSERT INTO tokens(hash,kind,user_id,label,created,last_used,expires,ip) VALUES(?,?,?,?,?,?,?,?)", digest(t), kind, user_id, label, now, now,
+                 now + ttl_ms if ttl_ms else None, ip)
         return t

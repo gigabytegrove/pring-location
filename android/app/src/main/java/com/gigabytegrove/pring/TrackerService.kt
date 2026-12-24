@@ -59,14 +59,14 @@ class TrackerService : Service() {
     @SuppressLint("WakelockTimeout") // held for as long as sharing is on; released in onDestroy
     override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
         try {
-            ServiceCompat.startForeground(this, Notify.TRACKING_ID, Notify.tracking(getString(R.string.starting)), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            ServiceCompat.startForeground(this, Notify.TRACKING_ID, Notify.tracking(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } catch (e: Exception) { // SecurityException, or ForegroundServiceStartNotAllowedException on Android 12+
             Log.w("Pring", "Android did not let sharing start", e)
             stopSelf(); return START_NOT_STICKY
         }
         if (!Engine.store.paired) { stopSelf(); return START_NOT_STICKY }
         if (up) return START_STICKY
-        up = true
+        up = true; running = true
         Notify.clearAttention()
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pring:tracking").apply { acquire() }
         motion = Motion(this) { locator.now(); main.postDelayed({ if (up) locator.now() }, 12_000) }
@@ -90,7 +90,6 @@ class TrackerService : Service() {
         override fun run() {
             if (!up) return
             retune(); Engine.heartbeat(interval)
-            Notify.updateTracking(statusText(this@TrackerService))
             main.postDelayed(this, interval)
         }
     }
@@ -128,7 +127,7 @@ class TrackerService : Service() {
 
     override fun onDestroy() {
         if (up) {
-            up = false
+            up = false; running = false
             Engine.onConfig = null; Engine.fixNow = null
             main.removeCallbacksAndMessages(null)
             motion.stop(); locator.stop(); socket?.cancel()
@@ -139,6 +138,7 @@ class TrackerService : Service() {
     }
 
     companion object {
+        @Volatile private var running = false
         /** Starts sharing if everything it needs is in place; otherwise tells the server and the person why not. */
         fun start(c: Context, visible: Boolean = false) {
             if (!Engine.store.paired) return
@@ -146,6 +146,7 @@ class TrackerService : Service() {
                 Engine.handler.post { Engine.upload() }
                 Notify.attention(c.getString(R.string.need_location)); return
             }
+            if (running) return // asking again would only bring the notification back
             try { ContextCompat.startForegroundService(c, Intent(c, TrackerService::class.java)) }
             catch (e: IllegalStateException) { Notify.attention(c.getString(R.string.need_battery)) }
         }

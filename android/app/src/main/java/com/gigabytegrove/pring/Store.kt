@@ -42,8 +42,10 @@ class Store(ctx: Context) {
 
     /** Who to text, as the server last said. Kept here because the point is to work without it. */
     var contacts: JSONArray get() = JSONArray(str("contacts") ?: "[]"); set(v) = put("contacts", v.toString())
-    var sms get() = p.getBoolean("sms", false); set(v) = p.edit { putBoolean("sms", v) }
-    var crash get() = p.getBoolean("crash", false); set(v) = p.edit { putBoolean("crash", v) }
+    var sms get() = p.getBoolean("sms", true); set(v) = p.edit { putBoolean("sms", v) }
+    var crash get() = p.getBoolean("crash", true); set(v) = p.edit { putBoolean("crash", v) }
+    var nav get() = p.getBoolean("nav", true); set(v) = p.edit { putBoolean("nav", v) }
+    var hideNote get() = p.getBoolean("hide_note", true); set(v) = p.edit { putBoolean("hide_note", v) }
 
     /** Other people's calls for help that someone already silenced on this phone. */
     var silenced: Set<String>

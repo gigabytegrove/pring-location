@@ -258,25 +258,22 @@ def public_url() -> str:
 
 
 # ---- who may see whom
-# Family sees family. Friends see grown-up family, never each other, and never a child, unless an admin says otherwise.
-# Admins see everyone. Every route and live message goes through visible().
+# Family sees family. A friend sees, and is seen by, only the people an admin ticks; at first that is whoever invited them.
+# Every route and live message goes through visible().
 
 def default_sees(viewer: dict, target: dict) -> bool:
-    if viewer["admin"] or viewer["id"] == target["id"]:
-        return True
-    if viewer["role"] == target["role"] == "friend":
-        return False
-    return viewer["role"] == target["role"] or not (viewer["child"] or target["child"])
+    """Family sees family. Everything to do with a friend is off until it is chosen, one person and one direction at a time."""
+    return viewer["id"] == target["id"] or viewer["role"] == target["role"] == "family"
 
 
 def visible(viewer: int | None) -> set[int]:
-    everyone = {u["id"]: u for u in db.all("SELECT id,role,child,admin FROM users")}
+    everyone = {u["id"]: u for u in db.all("SELECT id,role FROM users")}
     if viewer is None:  # Home Assistant, connected by an admin
         return set(everyone)
     me = everyone.get(viewer)
     if not me:
         return set()
-    rules = {} if me["admin"] else {r["target"]: r["allow"] for r in db.all("SELECT target,allow FROM sees WHERE viewer=?", viewer)}
+    rules = {r["target"]: r["allow"] for r in db.all("SELECT target,allow FROM sees WHERE viewer=?", viewer)}
     return {i for i, u in everyone.items() if rules.get(i, default_sees(me, u)) or i == viewer}
 
 
@@ -426,8 +423,16 @@ def notice_text(e: dict, viewer: int | None) -> dict:
 PLACE_EVENTS = ("arrive", "leave")
 PREF_FOR = {"low_battery": "battery", "quiet": "quiet", "location_off": "quiet", "missing": "routines", "there": "routines",
             "checkin": "checkins", "trip": "trips", "trip_end": "trips", "speed": "speed"}
-PREFS = tuple(dict.fromkeys(PREF_FOR.values()))
+PREFS = ("places", *dict.fromkeys(PREF_FOR.values()))
 GROWN_UPS = ("missing", "there", "speed")  # not shown to children or friends
+
+
+def place_alerts(viewer: dict, target: int, place_id: int) -> dict:
+    """Whether this person hears when that one comes and goes here. Within the family, yes, until they turn it off."""
+    if not json.loads(viewer["prefs"]).get("places", True):
+        return {"arrive": 0, "leave": 0}
+    usual = int(viewer["role"] == "family" and not is_friend(target))
+    return db.one("SELECT arrive,leave FROM watches WHERE viewer=? AND target=? AND place_id=?", viewer["id"], target, place_id) or {"arrive": usual, "leave": usual}
 
 
 def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: str | None = None, note: str | None = None):
@@ -441,11 +446,10 @@ def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: s
         return  # caught up after hours offline: it belongs in the list, not on a lock screen
     for u in db.all("SELECT id,role,prefs FROM users WHERE id<>?", uid):
         if kind in PLACE_EVENTS:
-            w = db.one("SELECT arrive,leave FROM watches WHERE viewer=? AND target=? AND place_id=?", u["id"], uid, place_id)
-            wants = bool(w and w[kind])
+            wants = bool(place_alerts(u, uid, place_id)[kind])
         else:
             wants = kind in PREF_FOR and json.loads(u["prefs"]).get(PREF_FOR[kind], u["role"] == "family")
-            if wants and kind in ("trip_end", "there") and db.one("SELECT 1 FROM watches WHERE viewer=? AND target=? AND place_id=? AND arrive=1", u["id"], uid, place_id):
+            if wants and kind in ("trip_end", "there") and place_id and place_alerts(u, uid, place_id)["arrive"]:
                 wants = False  # the arrival alert already says so
         if wants and uid in visible(u["id"]) and (shown := may_know(e, u["id"])):
             db.run("INSERT INTO notices(event_id,to_user) VALUES(?,?)", eid, u["id"])
@@ -473,6 +477,8 @@ def phone_sync(uid: int) -> dict:
     ph = db.one("SELECT up_ask,app_version FROM phones WHERE user_id=?", uid)
     if app and ph and ph["up_ask"] and app_code(ph["app_version"]) < app["code"]:
         app["force"], cfg["auto_update"] = ph["up_ask"], True
+    if is_friend(uid):
+        cfg["driving_reports"] = False  # their phone doesn't even collect them
     return {"config": cfg, "sos": active_sos(uid), "app": app,
             "notices": [n for e in waiting if (n := may_know(e, uid))], "contacts": help_contacts(uid),
             "messages": db.all("""SELECT m.id,m.ts,m.from_user,m.from_name,m.to_user,m.text FROM message_receipts r JOIN messages m ON m.id=r.message_id
@@ -829,7 +835,8 @@ def upload(b: Upload, who: Who = Depends(phone)):
     if len(good) < len(b.points):
         log.warning("Skipped %d unusable positions from %s", len(b.points) - len(good), who.name)
     pts = sorted((p for p in good if now - cfg.retention_days * DAY < p.ts < now + 120_000), key=lambda p: p.ts)
-    news, fast, limit = [], [], db.one("SELECT speed_limit FROM users WHERE id=?", uid)["speed_limit"]
+    news, fast, friend = [], [], is_friend(uid)
+    limit = None if friend else db.one("SELECT speed_limit FROM users WHERE id=?", uid)["speed_limit"]
     before = db.one("SELECT low,quiet,gps FROM phones WHERE user_id=?", uid) or {"low": 0, "quiet": 0, "gps": None}
     with db.tx():
         for p in pts:
@@ -848,7 +855,7 @@ def upload(b: Upload, who: Who = Depends(phone)):
                 if (v := speeding(st, f, limit)) is not None:
                     fast.append((v, f.ts))
             save_presence(uid, t, left, fresh[-1].ts, st)
-        if cfg.driving_reports:
+        if cfg.driving_reports and not friend:
             for d in b.drive:
                 if now - cfg.retention_days * DAY < d.ts < now + 120_000:
                     db.run("INSERT OR IGNORE INTO drive_events VALUES(?,?,?,?)", uid, d.ts, d.kind, d.value)
@@ -898,8 +905,11 @@ def state(who: Who = Depends(signed_in)):
     return full_state(who.user_id)
 
 
-def tell(segs: list[dict], who: Who) -> list[dict]:
-    """Takes the names off places this viewer isn't told about."""
+def tell(segs: list[dict], who: Who, uid: int) -> list[dict]:
+    """Takes the names off places this viewer isn't told about. Top speeds stay within the family."""
+    if who.friend or is_friend(uid):
+        for s in segs:
+            s.pop("max_speed", None)
     if who.friend:
         known = {p.id for p in places_for(who.user_id)}
         for s in segs:
@@ -917,7 +927,7 @@ def history(uid: int, start: int, end: int, who: Who = Depends(signed_in)):
     # Look back a day so a stay that began before the range keeps its real start and duration.
     fixes = load_fixes(uid, start - DAY, end, cfg.max_accuracy_m)
     segs = [s for s in timeline(fixes, places(), cfg.stay_radius_m, cfg.min_stay_s * 1000) if s["end"] >= start]
-    segs = tell(segs, who)
+    segs = tell(segs, who, uid)
     for s in segs:
         if s["kind"] == "stay" and not s["name"] and (a := db.one("SELECT address FROM addresses WHERE cell=?", cell(s["lat"], s["lon"]))):
             s["address"] = a["address"]
@@ -939,7 +949,7 @@ def at(uid: int, ts: int, who: Who = Depends(signed_in)):
     hit = locate(fixes, ts)
     if not hit:
         raise HTTPException(404, "There is no location from the day before that time")
-    segs = tell(timeline(fixes, places(), cfg.stay_radius_m, cfg.min_stay_s * 1000), who)
+    segs = tell(timeline(fixes, places(), cfg.stay_radius_m, cfg.min_stay_s * 1000), who, uid)
     return hit | {"segment": next((s for s in reversed(segs) if s["start"] <= ts <= s["end"]), None)}
 
 
@@ -957,16 +967,24 @@ class PersonIn(BaseModel):
     child: bool | None = None
     number: str | None = PhoneNumber
     speed_limit: float | None = Field(None, ge=0, le=100)  # m/s; 0 turns it off, left out = no change
-    sees: list[int] | None = Field(None, max_length=500)  # for a friend: exactly who they may see
+    sees: list[int] | None = Field(None, max_length=500)     # exactly who this person may see; left out = no change
+    seen_by: list[int] | None = Field(None, max_length=500)  # exactly who may see this person
 
 
 @app.get("/api/people")
 def people(who: Who = Depends(admin)):
     rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,speed_limit,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
-    return [r | {"sees": sorted(visible(r["id"]) - {r["id"]}), "device": device(r["id"])} for r in rows]
+    sees = {r["id"]: visible(r["id"]) - {r["id"]} for r in rows}
+    return [r | {"sees": sorted(sees[r["id"]]), "seen_by": [v for v in sees if r["id"] in sees[v]], "device": device(r["id"])} for r in rows]
 
 
-def set_circle(uid: int, b: PersonIn, was: dict):
+def link(viewer: dict, target: dict, allow: bool):
+    db.run("DELETE FROM sees WHERE viewer=? AND target=?", viewer["id"], target["id"])
+    if allow != default_sees(viewer, target):
+        db.run("INSERT INTO sees VALUES(?,?,?)", viewer["id"], target["id"], allow)
+
+
+def set_circle(uid: int, b: PersonIn, was: dict, inviter: int | None = None):
     """Family or friend, child or not, and what that means for who sees whom."""
     role, child = b.role or was["role"], int(was["child"] if b.child is None else b.child)
     if role == "friend":
@@ -976,16 +994,25 @@ def set_circle(uid: int, b: PersonIn, was: dict):
         db.run("UPDATE users SET number=? WHERE id=?", b.number.strip(), uid)
     if b.speed_limit is not None:
         db.run("UPDATE users SET speed_limit=? WHERE id=?", b.speed_limit or None, uid)
-    if role == "family":
-        db.run("DELETE FROM sees WHERE viewer=?", uid)
-    if child and not was["child"]:  # hidden from every friend from this moment, whatever was allowed before
-        db.run("DELETE FROM sees WHERE target=?", uid)
-    if role == "friend" and b.sees is not None:
-        me = db.one("SELECT id,role,child,admin FROM users WHERE id=?", uid)
-        db.run("DELETE FROM sees WHERE viewer=?", uid)
-        for t in db.all("SELECT id,role,child,admin FROM users WHERE id<>?", uid):
-            if default_sees(me, t) != (t["id"] in b.sees):
-                db.run("INSERT INTO sees VALUES(?,?,?)", uid, t["id"], t["id"] in b.sees)
+    if role == "friend":  # speed and driving are family business
+        db.run("UPDATE users SET speed_limit=NULL WHERE id=?", uid)
+        db.run("DELETE FROM drive_events WHERE user_id=?", uid)
+    if role != was["role"]:  # start over: a new friend is connected to nobody but whoever invited them
+        db.run("DELETE FROM sees WHERE viewer=? OR target=?", uid, uid)
+    if child and not was["child"]:  # out of every friend's sight from this moment, whatever was allowed before
+        db.run("""DELETE FROM sees WHERE (target=? AND viewer IN (SELECT id FROM users WHERE role='friend'))
+                  OR (viewer=? AND target IN (SELECT id FROM users WHERE role='friend'))""", uid, uid)
+    me, others = db.one("SELECT id,role FROM users WHERE id=?", uid), db.all("SELECT id,role FROM users WHERE id<>?", uid)
+    if role == "friend" and was["role"] != "friend":
+        for t in others:
+            if t["id"] == inviter:
+                link(me, t, True)
+                link(t, me, True)
+    for t in others:
+        if b.sees is not None:
+            link(me, t, t["id"] in b.sees)
+        if b.seen_by is not None:
+            link(t, me, t["id"] in b.seen_by)
 
 
 @app.post("/api/people")
@@ -997,13 +1024,13 @@ def add_person(b: PersonIn, who: Who = Depends(admin)):
     if b.username and db.one("SELECT 1 FROM users WHERE username=?", b.username):
         raise HTTPException(409, "That username is taken")
     if b.admin and b.role == "friend":
-        raise HTTPException(400, "A friend can't be an admin, because admins see everyone")
+        raise HTTPException(400, "A friend can't be an admin")
     n = db.one("SELECT COUNT(*) n FROM users")["n"]
     color = b.color if "color" in b.model_fields_set else COLORS[n % len(COLORS)]
     uid = db.run("INSERT INTO users(name,username,pw_hash,admin,color,avatar,created) VALUES(?,?,?,?,?,?,?)", b.name.strip(),
                  b.username, hash_password(b.password) if b.password else None, b.admin, color,
                  b.avatar or AVATARS[n % len(AVATARS)], now_ms()).lastrowid
-    set_circle(uid, b, {"role": "family", "child": 0})
+    set_circle(uid, b, {"role": "family", "child": 0}, who.user_id)
     push_state()
     return {"id": uid}
 
@@ -1017,14 +1044,14 @@ def edit_person(uid: int, b: PersonIn, who: Who = Depends(admin)):
     if b.username and db.one("SELECT 1 FROM users WHERE username=? AND id<>?", b.username, uid):
         raise HTTPException(409, "That username is taken")
     if b.admin and (b.role or old["role"]) == "friend":
-        raise HTTPException(400, "A friend can't be an admin, because admins see everyone")
+        raise HTTPException(400, "A friend can't be an admin")
     check_avatar(uid, b.avatar)
     pw = hash_password(b.password) if b.password else (old["pw_hash"] if b.username else None)
     if (b.username and not pw) or (b.admin and not b.username):
         raise HTTPException(400, "Browser sign-in needs both a username and a password")
     db.run("UPDATE users SET name=?,color=?,username=?,pw_hash=?,admin=?,avatar=? WHERE id=?",
            b.name.strip(), b.color, b.username, pw, b.admin, b.avatar or old["avatar"], uid)
-    set_circle(uid, b, old)
+    set_circle(uid, b, old, who.user_id)
     if (b.password or not b.username) and uid != who.user_id:
         for t in db.all("SELECT hash FROM tokens WHERE user_id=? AND kind='web'", uid):
             revoke(t["hash"])
@@ -1849,11 +1876,14 @@ def notices_seen(b: Seen, who: Who = Depends(phone)):
 def my_alerts(who: Who = Depends(person)):
     u = db.one("SELECT prefs,role,number FROM users WHERE id=?", who.user_id)
     usual = u["role"] == "family"
-    return {"watches": db.all("SELECT target,place_id,arrive,leave FROM watches WHERE viewer=?", who.user_id),
+    me = {"id": who.user_id, "role": u["role"], "prefs": "{}"}  # the choices, even while all of them are switched off
+    return {"watches": [w for t in sorted(visible(who.user_id) - {who.user_id}) for p in places_for(who.user_id)
+                        if (w := {"target": t, "place_id": p.id} | place_alerts(me, t, p.id))["arrive"] or w["leave"]],
             "prefs": dict.fromkeys(PREFS, usual) | json.loads(u["prefs"]), "number": u["number"]}
 
 
 class Prefs(BaseModel):
+    places: bool | None = None
     battery: bool | None = None
     quiet: bool | None = None
     routines: bool | None = None
@@ -1887,7 +1917,7 @@ def watch_place(pid: int, b: list[Watch], who: Who = Depends(person)):
     with db.tx():
         db.run("DELETE FROM watches WHERE viewer=? AND place_id=?", who.user_id, pid)
         for w in b[:200]:
-            if w.target in seen and (w.arrive or w.leave):
+            if w.target in seen:  # a "no" is kept too, or the usual yes would come back
                 db.run("INSERT OR REPLACE INTO watches VALUES(?,?,?,?,?)", who.user_id, w.target, pid, w.arrive, w.leave)
     return {"ok": True}
 
@@ -1901,6 +1931,8 @@ DRIVE_MPS = 6.7  # 15 mph: faster than running or cycling through town
 def driving(uid: int, days: int = 7, who: Who = Depends(signed_in)):
     need_visible(uid, who)
     cfg, now = db.config(), now_ms()
+    if who.friend or is_friend(uid):
+        raise HTTPException(404, "Driving reports are only for family")
     if not cfg.driving_reports:
         raise HTTPException(404, "Driving reports are turned off on this server")
     start = now - max(1, min(days, 30)) * DAY

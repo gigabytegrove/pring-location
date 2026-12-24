@@ -1,6 +1,6 @@
 # Pring
 
-Self-hosted family location sharing: a Docker server with a web map, an Android app, and a Home Assistant integration. Locations go from your phones to your server and nowhere else.
+Self-hosted family location sharing: a Docker server with a web map, an Android app, and a Home Assistant integration. Locations go from your phones to your server. The one exception is looking up the street address of unnamed stops, which you can turn off.
 
 ![The map with one person's last 24 hours](docs/map.png)
 
@@ -9,7 +9,7 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 (Sample data.)
 
 - **Family icons:** upload a photo, or choose from more than 320 people, animals, food, hobbies and symbols, plus initials. Places have over 100 icons of their own
-- **Friends:** invite someone outside the family and choose who they can see. Children stay hidden unless you allow it
+- **Friends:** invite someone outside the family and choose, person by person, who they see and who sees them
 - **Places by search:** find an address or a place by name, or tap the map
 - **Works offline:** the app opens with no connection and shows the last known positions, saved days and any map area you've looked at
 - **Live map** with who is where, how long they have been there, speed, battery and accuracy
@@ -25,7 +25,7 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 - **Alerts:** know when someone arrives or leaves, when a phone is almost empty, and when one goes silent
 - **Texts for help:** if the server can't be reached, the phone can text your family instead
 - **Driving reports:** distance, top speed, hard brakes and fast starts, for each trip
-- **Crash detection (experimental):** off until you turn it on, on each phone
+- **Crash detection (experimental)**
 - **15-second updates,** changed on the server and applied to phones within moments
 
 ## Install
@@ -42,7 +42,7 @@ Open `http://your-server:8420`, enter the setup code, and create your admin acco
 
 1. **Add a person** for each family member.
 2. **Connect phone** shows a QR code. Scan it with the phone's camera: the page it opens installs the app and connects it.
-3. In the app, allow the six items it lists. Location must be **Allow all the time**.
+3. In the app, go through the setup list. Location must be **Allow all the time**. Features are on by default; one you turn off in Pring's settings leaves the list.
 
 The app builds on x86-64 Linux; Google does not publish the Android build tools for ARM Linux.
 
@@ -75,15 +75,15 @@ Open `http://your-server:8420/manage` for people, phones, tracking, Home Assista
 
 ## Alerts and driving
 
-**Arrivals and departures.** Under **Settings, Alerts**, or with the bell next to a place, choose who you want to hear about. Everyone chooses for themselves. An arrival is announced after about a minute and a departure after about three, so GPS drift doesn't set them off. **Activity** lists what happened.
+**Arrivals and departures.** Within the family these are on for everyone and every place. Change it under **Settings, Alerts**, or with the bell next to a place. Everyone chooses for themselves. An arrival is announced after about a minute and a departure after about three, so GPS drift doesn't set them off. **Activity** lists what happened.
 
 **Low battery and silent phones.** You're told when a phone drops to 15%, and when one hasn't reported for an hour or has location turned off. Change both limits under **Settings, Tracking**.
 
-**Texting for help.** Each person saves a mobile number under **Settings, Me**. Then turn on **Text my family** under **Settings, Safety and trips** on each phone, and allow Android's request. If the server hasn't answered a call for help within 20 seconds, the phone texts the family with its last position. The text goes to everyone who saved a number and is allowed to see that person, including children and friends. Without the permission, the help screen has a button that opens your messaging app with the text filled in. Android may block the permission for apps from outside a store: open the app's page in Android settings, tap the three dots, and choose **Allow restricted settings**.
+**Texting for help.** Each person saves a mobile number under **Settings, Me**. The app asks for permission to text during setup; turn it off under **Settings, Safety and trips**. If the server hasn't answered a call for help within 20 seconds, the phone texts the family with its last position. The text goes to everyone who saved a number and is allowed to see that person, including children and friends. Without the permission, the help screen has a button that opens your messaging app with the text filled in. Android may block the permission for apps from outside a store: open the app's page in Android settings, tap the three dots, and choose **Allow restricted settings**.
 
-**Driving reports** are on each person's page. Hard brakes and fast starts come from GPS speed, so they are estimates, and the app can't tell a driver from a passenger. Turn them off under **Settings, Tracking**.
+**Driving reports** are on each person's page. They and top speeds are for family only: friends can't see them, the family doesn't get them about friends, and a friend's phone doesn't collect them. Hard brakes and fast starts come from GPS speed, so they are estimates, and the app can't tell a driver from a passenger. Turn them off under **Settings, Tracking**.
 
-**Crash detection** watches for a hard impact followed by a stop while driving. The phone sounds an alarm for 30 seconds, then calls your family for help unless you say you're OK.
+**Crash detection** is on until you turn it off under **Settings, Safety and trips**. It watches for a hard impact followed by a stop while driving. The phone sounds an alarm for 30 seconds, then calls your family for help unless you say you're OK.
 
 **Didn't arrive.** Under **Settings, Alerts**, add who should be where, by when, and on which days. If they aren't there and haven't been that day, the adults in the family are told, and told again once they arrive. For a sick day or vacation, press **Off today** next to the alert, on the person's page, on the notification itself, or use the **Day off** switch in Home Assistant. You can also choose the last day off. It ends by itself, and children can't set it. Times use `TZ` from `.env`.
 
@@ -91,7 +91,7 @@ Open `http://your-server:8420/manage` for people, phones, tracking, Home Assista
 
 **Trips.** Press **On my way** and choose a place or address. Everyone who can see you gets your arrival time on the map, and is told when you arrive. Friends see the time but not where you're going. The time is an estimate from distance and speed, unless navigation knows better:
 
-- Turn on **Trip mode from navigation** under **Settings, Safety and trips** on the phone. When Google Maps starts guiding you, trip mode starts by itself with Google's arrival time. Google Maps doesn't tell other apps the destination or the route, so Pring shows the time only.
+- Allow **Trip mode** in the app's setup list. When Google Maps starts guiding you, trip mode starts by itself with Google's arrival time. Google Maps doesn't tell other apps the destination or the route, so Pring shows the time only.
 - Waze often doesn't put its arrival time where other apps can read it. Start with **On my way** in Pring and choose Waze there; Pring then knows the destination and estimates the time.
 - Android calls this notification access and warns about it. Pring looks only at the navigation apps listed in `Navigation.kt`, and keeps only the arrival time and distance. If Android blocks it for an app from outside a store, use **Allow restricted settings** as described above.
 
@@ -99,15 +99,15 @@ Open `http://your-server:8420/manage` for people, phones, tracking, Home Assista
 
 ## Friends and children
 
-Under **Settings, Family**, mark children with **This is a child**, then use **Invite a friend**. You get a link that works once, for 7 days.
+Under **Settings, Family and friends**, use **Invite a friend**. You get a link that works once, for 7 days.
 
-| | Sees by default |
-| --- | --- |
-| Family | All family, and all friends (children don't see friends) |
-| Friend | Grown-up family only. Never children, never other friends |
-| Admin | Everyone |
+Edit anyone there to choose **who sees whom**, one person and one direction at a time. To start with:
 
-You can change who a friend sees at any time. Marking someone as a child hides them from every friend at once, even where you had allowed it. The server applies this to everything it sends: the map, history, photos, pings and calls for help. A child's call for help never reaches a friend unless you allowed that friend to see the child.
+- Family sees family.
+- A friend sees, and is seen by, only the person who invited them. That includes admins: your friend doesn't show up on another admin's map until someone ticks it.
+- Marking someone with **This is a child** hides them from every friend at once, and friends from them.
+
+The server applies this to everything it sends: the map, history, photos, messages, pings and calls for help. **People who can't see someone don't get their calls for help either**, so think twice before hiding family from each other.
 
 Friends don't learn the names of your places. They see that someone has stopped, but not "Home" or "Sam's school", unless you tick **Friends can see this place**. Friends can't add places. Home Assistant sees everyone.
 
@@ -189,6 +189,8 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 
 **Renaming.** Set `PRING_NAME`, then rebuild both the server and the APK. Phones and data carry over.
 
+**The "Sharing your location" notification.** Android requires one while an app shares location in the background, and only you can hide it: choose **Hide** in the app's setup list and turn off the switch. Sharing keeps working. On Android 13 and newer you can also just swipe it away, until the phone restarts or the app updates.
+
 ## Know the limits
 
 - A call for help alerts the other connected phones and Home Assistant. **It does not contact emergency services.** The screen offers a button to call them.
@@ -229,7 +231,7 @@ Also keep a copy of `signing/` (the app's signing key), which is not in the back
 
 **Address search** uses OpenStreetMap's public Nominatim service by default. Your server sends the text you search for and the rough area of the map, never anyone's position or name. The service's [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows at most one search per second and forbids search-as-you-type and bulk lookups, so Pring searches only when you press Search, and remembers results for a day. To use your own Nominatim server or turn it off, set `PRING_GEOCODER_URL`.
 
-**Street addresses** for stops at unnamed places use the same service. Press **Find address** on a stop, and your server sends that one position. An admin can have every stop looked up automatically under **Settings, Tracking**. That is off by default, because it sends your family's stops to an outside service.
+**Street addresses** for stops at unnamed places use the same service. When someone opens a day, your server sends the position of each unnamed stop, once and without a name. Turn that off under **Settings, Tracking**; then only stops where someone presses **Find address** are sent.
 
 Map images come from OpenStreetMap through your server, which caches them. For heavy use, point `PRING_TILE_URL` at another provider.
 

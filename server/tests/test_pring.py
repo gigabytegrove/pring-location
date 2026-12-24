@@ -81,7 +81,7 @@ def c(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "BACKUP_DIR", tmp_path / "backups")
     main.attempts.clear()
     with TestClient(main.app, headers=H) as c:
-        code = main.db.one("SELECT value FROM kv")["value"]
+        code = main.db.one("SELECT value FROM kv WHERE key='setup_code'")["value"]
         body = {"name": "Brad", "username": "brad", "password": "correct horse"}
         assert c.post("/api/setup", json=body | {"code": "nope"}).status_code == 403
         assert c.post("/api/setup", json=body | {"code": code.lower()}).status_code == 200
@@ -330,7 +330,7 @@ def test_members_change_only_their_own_places(c):
 def test_friends_and_children(c):
     add = lambda **k: c.post("/api/people", json=k).json()["id"]
     dana, sam = add(name="Dana"), add(name="Sam", child=True)
-    lee = add(name="Lee", role="friend")
+    lee = add(name="Lee", role="friend", sees=[1, dana], seen_by=[1, dana])
     kim = add(name="Kim", role="friend")
     ph = {n: connect(c, i) for n, i in (("brad", 1), ("dana", dana), ("sam", sam), ("lee", lee), ("kim", kim))}
     for name, lat in (("Home", 40), ("Cafe", 41)):
@@ -340,7 +340,8 @@ def test_friends_and_children(c):
     for who in ph.values():
         c.post("/api/points", json=at(40), headers=who)
     sees = lambda n: {p["name"] for p in c.get("/api/state", headers=ph[n]).json()["people"]}
-    assert sees("dana") == {"Brad", "Dana", "Sam", "Lee", "Kim"}
+    assert sees("dana") == {"Brad", "Dana", "Sam", "Lee"} and sees("kim") == {"Brad", "Kim"}  # only whoever invited Kim
+    assert sees("brad") == {"Brad", "Dana", "Sam", "Lee", "Kim"}
     assert sees("sam") == {"Brad", "Dana", "Sam"}
     assert sees("lee") == {"Brad", "Dana", "Lee"}
 
@@ -377,12 +378,66 @@ def test_friends_and_children(c):
 
     # An admin can approve the child for one friend, and hide a grown-up; marking someone a child hides them again.
     assert c.put(f"/api/people/{lee}", json={"name": "Lee", "role": "friend", "sees": [1, sam]}).status_code == 200
-    assert sees("lee") == {"Brad", "Sam", "Lee"} and sees("kim") == {"Brad", "Dana", "Kim"}
-    c.put(f"/api/people/{sam}", json={"name": "Sam", "child": False}); assert "Sam" in sees("kim")
+    assert sees("lee") == {"Brad", "Sam", "Lee"} and sees("kim") == {"Brad", "Kim"} and "Lee" in sees("dana")
+    c.put(f"/api/people/{sam}", json={"name": "Sam", "child": False}); assert "Sam" not in sees("kim")
     c.put(f"/api/people/{sam}", json={"name": "Sam", "child": True}); assert sees("lee") == {"Brad", "Lee"}
     assert c.put(f"/api/people/{lee}", json={"name": "Lee", "admin": True, "username": "lee", "password": "0123456789"}).status_code == 400
     # An older management page that doesn't know about roles leaves them alone.
     c.put(f"/api/people/{lee}", json={"name": "Lee B"}); assert sees("lee") == {"Brad", "Lee B"}
+    # One direction at a time, and within the family too.
+    c.put(f"/api/people/{lee}", json={"name": "Lee", "sees": [1], "seen_by": []})
+    assert "Lee" not in sees("brad") and sees("lee") == {"Brad", "Lee"}
+    assert next(p for p in c.get("/api/people").json() if p["id"] == lee)["seen_by"] == []  # still managed, though not on the map
+    c.put(f"/api/people/{dana}", json={"name": "Dana", "seen_by": [1]})
+    assert "Dana" not in sees("sam") and "Sam" in sees("dana") and "Dana" in sees("brad")
+    c.put(f"/api/people/{lee}", json={"name": "Lee", "role": "family"}); assert sees("lee") == {"Brad", "Dana", "Sam", "Lee"} and "Lee" in sees("sam")
+
+
+def test_defaults_and_driving_privacy(c, tmp_path):
+    home = c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100}).json()["id"]
+    c.post("/api/people", json={"name": "Jen"})
+    c.post("/api/people", json={"name": "Preston", "role": "friend", "speed_limit": 10})
+    me, jen, pres = connect(c, 1), connect(c, 2), connect(c, 3)
+    # Arrivals within the family are on without choosing; anything about friends is not.
+    w = lambda h: {(x["target"], x["arrive"], x["leave"]) for x in c.get("/api/alerts", headers=h).json()["watches"]}
+    assert w(me) == {(2, 1, 1)} and w(pres) == set()
+    report(c, jen, 40.05, 5, 20)
+    report(c, jen, 40, 5, 0)
+    got = lambda h: [n["kind"] for n in c.post("/api/points", json={"points": []}, headers=h).json()["notices"]]
+    assert got(me) == ["arrive"]
+    c.put(f"/api/places/{home}/alerts", json=[{"target": 2, "arrive": False, "leave": True}], headers=me)
+    assert w(me) == {(2, 0, 1)}  # a no stays a no
+    c.put("/api/alerts", json={"places": False}, headers=me)
+    assert c.get("/api/alerts", headers=me).json()["prefs"]["places"] is False and w(me) == {(2, 0, 1)}
+    # Drive reports and speeds: family only, in both directions.
+    t0 = int(time.time() * 1000) - 900_000
+    drive = {"points": [{"ts": t0 + i * 15_000, "lat": 40 + i * .003, "lon": -75, "acc": 5, "speed": 22} for i in range(20)], "drive": [{"ts": t0 + 60_000, "kind": "brake", "value": 4}]}
+    for h in (jen, pres):
+        cfg = c.post("/api/points", json=drive, headers=h).json()["config"]
+    assert cfg["driving_reports"] is False and c.post("/api/points", json={"points": []}, headers=jen).json()["config"]["driving_reports"] is True
+    q = {"start": t0 - 1000, "end": t0 + 900_000}
+    c.put("/api/people/3", json={"name": "Preston", "sees": [1, 2], "seen_by": [1]})
+    assert c.get("/api/people/2/driving", headers=me).status_code == 200
+    assert c.get("/api/people/2/driving", headers=pres).status_code == 404 and c.get("/api/people/3/driving", headers=me).status_code == 404
+    assert "max_speed" in c.get("/api/people/2/history", params=q, headers=me).text
+    assert "max_speed" not in c.get("/api/people/2/history", params=q, headers=pres).text + c.get("/api/people/3/history", params=q, headers=me).text
+    assert "speed" not in kinds(c, me)
+
+
+def test_upgrade_keeps_choices(tmp_path):
+    from app.db import DB
+    d = DB(tmp_path / "x.db")
+    for i, (n, role, admin) in enumerate((("Brad", "family", 1), ("Jen", "family", 0), ("Kaleb", "family", 0), ("Preston", "friend", 0)), 1):
+        d.run("INSERT INTO users(id,name,admin,color,created,role) VALUES(?,?,?,'#000000',1,?)", i, n, admin, role)
+    d.run("INSERT INTO places(id,name,lat,lon,radius) VALUES(1,'Home',1,1,100)")
+    d.run("INSERT INTO watches VALUES(1,2,1,1,0)")
+    d.run("INSERT INTO kv VALUES('config',?)", json.dumps(d.config().model_dump() | {"auto_addresses": False, "ping_interval_s": 20}))
+    d.run("DELETE FROM kv WHERE key='defaults_on'")
+    d.c.close()
+    d = DB(tmp_path / "x.db")
+    assert d.config().auto_addresses and d.config().ping_interval_s == 20
+    assert {(w["target"], w["arrive"]) for w in d.all("SELECT * FROM watches WHERE viewer=1")} == {(2, 1), (3, 0), (4, 0)}
+    assert {(s["viewer"], s["target"]) for s in d.all("SELECT * FROM sees")} == {(1, 4), (4, 1)}
 
 
 def test_bad_readings_and_plain_errors(c):
@@ -428,6 +483,7 @@ def test_place_alerts(c):
     school = c.post("/api/places", json={"name": "School", "lat": 41, "lon": -75, "radius": 100}).json()["id"]
     assert c.put(f"/api/places/{school}/alerts", json=[{"target": sam, "arrive": True, "leave": True}], headers=brad).status_code == 200
     assert c.put(f"/api/places/{school}/alerts", json=[{"target": sam, "arrive": True}], headers=l).status_code == 404
+    c.put(f"/api/places/{home}/alerts", json=[{"target": sam}], headers=brad)  # nothing about home
     report(c, s, 40, 10, 50)                      # first sight at home: not news
     report(c, s, 41, 1, 40)                       # a minute there: not yet...
     report(c, s, 41, 5, 30)                       # ...now it is

@@ -19,7 +19,7 @@
     <string name="im_ok">I\'m OK</string>
     <string name="call_for_help">Call for help</string>
     <string name="help_active_short">Help is called</string>
-    <string name="progress">%1$d of 6 allowed. Allow the rest so your family can always find you.</string>
+    <string name="progress">%1$d of %2$d done. Finish the rest so everything works. Don\'t want one? Turn it off in Pring\'s settings.</string>
     <string name="all_allowed">All set. Everything the app needs is allowed.</string>
     <string name="help_title">Call for help?</string>
     <string name="help_message">This sounds an alarm on the phones of everyone who can see you, and shows them where you are. It does not contact emergency services.</string>
@@ -53,6 +53,15 @@
     <string name="p_battery_why">So Android doesn\'t stop updates to save battery</string>
     <string name="p_screen">Full-screen alarm</string>
     <string name="p_screen_why">So a call for help shows on a locked phone</string>
+    <string name="sharing_hide">Swipe away, or tap to turn this off for good</string>
+    <string name="hide">Hide</string>
+    <string name="hidden">Hidden</string>
+    <string name="p_hide">Hide \"Sharing your location\"</string>
+    <string name="p_hide_why">Turn off the switch at the top of the next screen. Sharing keeps working</string>
+    <string name="p_texts">Text for help</string>
+    <string name="p_texts_why">Texts your family if a call for help can\'t reach the server</string>
+    <string name="p_trips">Trip mode</string>
+    <string name="p_trips_why">Shares your arrival time while Google Maps guides you. Turn on Pring in the list</string>
     <string name="p_update">Update by itself</string>
     <string name="p_update_why">Installs new versions of this app from your own server</string>
     <string name="version">App version %1$s</string>

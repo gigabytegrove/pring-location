@@ -155,7 +155,7 @@ object Notify {
     fun update(confirm: Intent) = post(UPDATE_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify).setAutoCancel(true)
         .setContentTitle(c.getString(R.string.update_ready)).setContentText(c.getString(R.string.update_tap))
         .setContentIntent(PendingIntent.getActivity(c, 8, confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
-    /** Not part of the first setup: asked once, when there really is an update. */
+    /** For a phone that skipped that step of the setup. */
     fun allowUpdates() = post(UPDATE_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify).setAutoCancel(true)
         .setContentTitle(c.getString(R.string.update_ready)).setContentText(c.getString(R.string.update_allow))
         .setContentIntent(PendingIntent.getActivity(c, 11, Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${c.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

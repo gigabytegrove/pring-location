@@ -21,9 +21,9 @@ object Access {
     /** Has the person switched the sharing notification off? Only they can; Android doesn't let an app do it. */
     fun quiet(c: Context) = c.getSystemService(NotificationManager::class.java).getNotificationChannel(Notify.TRACKING)?.importance == NotificationManager.IMPORTANCE_NONE
 
-    /** What sharing, pings and calls for help can't work without, in the order it is asked. Everything else is optional and asked for only when it is used. */
-    enum class Step { LOCATION, NOTIFY, ALWAYS, BATTERY, SCREEN }
-    fun done(c: Context, s: Step) = when (s) { Step.LOCATION -> fineLocation(c); Step.NOTIFY -> notifications(c); Step.ALWAYS -> background(c); Step.BATTERY -> battery(c); Step.SCREEN -> fullScreen(c) }
+    /** What sharing, pings, calls for help and staying up to date can't work without, in the order it is asked. Everything else is optional and asked for only when it is used. */
+    enum class Step { LOCATION, NOTIFY, ALWAYS, BATTERY, SCREEN, UPDATE }
+    fun done(c: Context, s: Step) = when (s) { Step.LOCATION -> fineLocation(c); Step.NOTIFY -> notifications(c); Step.ALWAYS -> background(c); Step.BATTERY -> battery(c); Step.SCREEN -> fullScreen(c); Step.UPDATE -> install(c) }
     fun next(c: Context) = Step.entries.firstOrNull { !done(c, it) }
     fun missing(c: Context) = Step.entries.count { !done(c, it) }
     fun all(c: Context) = missing(c) == 0

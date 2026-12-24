@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 class HttpError(val code: Int, message: String) : IOException(message)
 
 object Net {
-    const val VERSION = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+    val VERSION get() = Ui.version
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS)
         .callTimeout(40, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS)

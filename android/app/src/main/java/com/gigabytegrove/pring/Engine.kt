@@ -50,7 +50,7 @@ object Engine {
 
     fun init(c: Context) {
         ctx = c.applicationContext
-        store = Store(ctx); queue = Queue(ctx)
+        store = Store(ctx); Ui.init(ctx); queue = Queue(ctx)
         mirror = Mirror(ctx); tiles = Tiles(ctx); bridge = Bridge(store, mirror, queue)
         handler = Handler(HandlerThread("pring").apply { start() }.looper)
     }

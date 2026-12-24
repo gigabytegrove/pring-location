@@ -877,7 +877,7 @@ function personForm(u, users = [], friend = u?.role === 'friend') {
 const UPDATE_STATE = {
   permission: "This phone doesn't let Pring install updates. On the phone, open Pring, Settings, This phone, Permissions, and allow Update by itself. The update then starts by itself.",
   confirm: 'Android wants someone to approve it. On the phone, tap the notification "An update is ready".',
-  sos: 'Waiting for a call for help to end.', off: 'Automatic updates are turned off.', open: 'Installs once the app is closed.',
+  sos: 'Waiting for a call for help to end.', off: 'Automatic updates are turned off.', open: 'The rest installs once the app is closed.',
   wifi: 'Waiting for Wi-Fi, for up to a day.', soon: 'Starts within a minute.', downloading: 'Downloading the update.', installing: 'Installing the update.',
 };
 const updateText = (state, note) => state === 'failed' ? `The last try failed. ${note || 'No reason was given'}.` : UPDATE_STATE[state] || '';
@@ -941,7 +941,7 @@ const SECTIONS = {
       h('label', {}, 'Server address', h('.searchbox', {}, h('input', { name: 'url', value: st.server, required: true, autocomplete: 'off', inputMode: 'url' }), h('button.primary.wide', { type: 'submit' }, 'Save')), h('small', {}, 'Saved only if it leads to the same server. You stay connected and keep everything.')), err),
       line('Connection', st.text), line('Permissions', st.missing ? `${st.missing} still to allow` : 'Everything is allowed', h('button' + (st.missing ? '.ping' : ''), { onclick: run(() => usesPhone('permissions')) }, st.missing ? 'Finish setup' : 'Review')),
       toggle('Hide the "Sharing your location" notification', st.hide_ok ? 'Hidden. Your location is still shared.' : 'Android only lets you do this yourself. Turn off the switch at the top of the screen that opens. Sharing keeps working.', st.hide, async v => { const r = await usesPhone('hide', { on: v }); if (r.settings) toast(v ? 'Turn off the switch on the screen that opened' : 'Turn the switch back on to see it again'); }),
-      line('App version', st.version + (st.update ? `. An update is waiting. ${updateText(st.updating?.state, st.updating?.note)}` : ''), st.update && h('button', { onclick: run(async () => { const r = await usesPhone('update'); toast(r.allowed ? 'Updating. Pring closes for a moment when it installs.' : 'Allow "Update by itself", then try again'); }) }, 'Update now')),
+      line('App version', st.version + (st.update ? `. A newer version is on its way. ${updateText(st.updating?.state, st.updating?.note)}` : ''), st.update && h('button', { onclick: run(async () => { const r = await usesPhone('update'); toast(r.allowed ? 'Updating…' : 'Allow "Update by itself", then try again'); }) }, 'Update now')),
       st.widgets && line('Home screen widget', 'Shows where everyone is without opening the app', h('button', { onclick: run(() => usesPhone('widget')) }, 'Add')),
       line('Saved maps', `${bytes(st.maps)} for use offline`, h('button', { onclick: run(async () => { if (await ask('Clear saved maps?', 'Map areas load again the next time you look at them.', 'Clear maps')) { await usesPhone('clear-maps'); drawPanel(); } }) }, 'Clear')),
       line('Disconnect', 'Stops sharing from this phone', h('button.danger', { onclick: run(async () => { if (await ask('Disconnect this phone?', "It stops sharing your location, and you won't get pings or calls for help. You need a new code to connect again.", 'Disconnect')) await usesPhone('disconnect'); }) }, 'Disconnect'))];

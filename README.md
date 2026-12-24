@@ -42,7 +42,7 @@ Open `http://your-server:8420`, enter the setup code, and create your admin acco
 
 1. **Add a person** for each family member.
 2. **Connect phone** shows a QR code. Scan it with the phone's camera: the page it opens installs the app and connects it.
-3. Say yes to the questions Android asks, one after another: location, notifications, **Allow all the time**, and running in the background. That is everything sharing needs. Letting Pring install its own updates is asked once, when the first update arrives.
+3. Say yes to the questions Android asks, one after another: location, notifications, **Allow all the time**, running in the background, and installing its own updates. That is everything.
 
 The app builds on x86-64 Linux; Google does not publish the Android build tools for ARM Linux.
 
@@ -209,9 +209,9 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 
 This pulls the newest version, rebuilds the app if it changed, and restarts the server. Existing data is upgraded on first start.
 
-**Phones update themselves.** Each one hears about a new build within seconds, downloads it on Wi-Fi (or on mobile data after a day), and installs it once the app is closed and nobody is calling for help. It asks once for permission to install them. On Android 12 and newer this is silent; older versions show a notification to tap. Turn it off for everyone under **Settings, Tracking**. 
+**Phones update themselves.** Most releases change only Pring's screens. Each phone hears about them the next time it reports in, downloads them, checks that they are signed with your server's key, and shows them the next time the app opens. There is nothing to tap, and Android's installer isn't involved. A release that also changes the app underneath needs that installer: on Android 12 and newer it runs silently once the app is closed and nobody is calling for help, as long as **Update by itself** was allowed during setup. Older versions show a notification to tap. Turn all of this off under **Settings, Tracking**.
 
-**Force an update.** Under **Settings, Family and friends**, click someone's phone, then **Force update**. The phone starts at once, on mobile data and with the app open too; only a call for help comes first. A phone that is offline gets the request when it's back. The same window says what is in the way: a missing permission, a tap Android wants, or the reason an install failed. **Update by itself** must still be allowed on the phone. Apps older than 1.5.1 can't report back, and still need Wi-Fi and the app closed. If one stays behind, open `/download/pring.apk` at your server's address in the phone's browser and install it over the old app.
+**Force an update.** Under **Settings, Family and friends**, click someone's phone, then **Force update**. The phone starts at once, even with the app open; only a call for help comes first. A phone that is offline gets the request when it's back. The same window says what is in the way: a missing permission, a tap Android wants, or the reason an install failed. **Update by itself** must still be allowed on the phone. Versions before 1.7 still use Android's installer for everything, and wait for Wi-Fi for up to a day. If one stays behind, open `/download/pring.apk` at your server's address in the phone's browser and install it over the old app.
 
 Android accepts an update only if it is signed with the same key, so keep `signing/`.
 
@@ -250,4 +250,4 @@ docker run --rm -v "$PWD:/w" -w /w python:3.13 \
 
 ## Third-party parts
 
-Leaflet (BSD-2-Clause), Fluent Emoji (MIT), Phosphor Icons (MIT) and the Fredoka and Nunito typefaces (SIL Open Font License) are included; their licenses are next to the files. Map data © OpenStreetMap contributors.
+Leaflet (BSD-2-Clause), apksig (Apache-2.0), Fluent Emoji (MIT), Phosphor Icons (MIT) and the Fredoka and Nunito typefaces (SIL Open Font License) are included; their licenses are next to the files. Map data © OpenStreetMap contributors.

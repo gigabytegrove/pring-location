@@ -38,6 +38,7 @@ class Place:
     owner: int | None = None
     friends: int = 0
     category: str = "other"
+    alerts: int = 1
 
 
 @dataclass

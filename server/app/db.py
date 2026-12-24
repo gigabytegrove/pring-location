@@ -123,6 +123,8 @@ CATEGORIES = {  # category -> the icons that say so, and words in a name that do
     "other": ("star heart flag map-pin gift cake key", ""),
 }
 
+MARKERS = ("store", "food", "outdoors", "services", "travel", "fun")  # usually just a name on the map: nobody is told about coming and going
+
 
 def words_of(name: str) -> set[str]:
     return set(re.findall(r"[^\W_]+", name.lower().replace("'s", "").replace("’s", "")))
@@ -226,7 +228,11 @@ class DB:
             home = min(homes, key=lambda x: (x[1].strip().lower() != "home", "'" in x[1] or "’" in x[1], x[0]), default=None)
             for pid, name, icon in rows:
                 self.c.execute("UPDATE places SET category=? WHERE id=?", ("home" if home and pid == home[0] else guess_category(name, icon), pid))
-        for name, kind in (("due", "INTEGER"), ("others", "TEXT NOT NULL DEFAULT '[]'")):  # held back until everyone who came along is in, see settle()
+        if "alerts" not in columns("places"):
+            self.c.execute("ALTER TABLE places ADD COLUMN alerts INTEGER NOT NULL DEFAULT 1")
+            self.c.execute(f"""UPDATE places SET alerts=0 WHERE category IN ({','.join('?' * len(MARKERS))})
+                               AND id NOT IN (SELECT place_id FROM watches WHERE arrive=1 OR leave=1)""", MARKERS)  # unless somebody asked for them
+        for name, kind in (("due", "INTEGER"), ("others", "TEXT NOT NULL DEFAULT '[]'"), ("quiet", "INTEGER NOT NULL DEFAULT 0")):  # held back until everyone who came along is in, see settle()
             if name not in columns("notices"):
                 self.c.execute(f"ALTER TABLE notices ADD COLUMN {name} {kind}")
 

@@ -191,11 +191,11 @@ object Engine {
         } else incoming(s)
     }
 
-    private val told = LinkedHashSet<Long>()
+    private val told = LinkedHashSet<String>()
     /** Arrivals, low batteries and silent phones that this person asked to hear about. */
     private fun notices(list: JSONArray) {
         val ids = JSONArray()
-        list.each { n -> val id = n.getLong("id"); ids.put(id); if (told.add(id)) Notify.notice(n) }
+        list.each { n -> val id = n.getLong("id"); ids.put(id); if (told.add("$id ${n.optString("name")}")) Notify.notice(n) } // another name: someone was added to it
         while (told.size > 300) told.remove(told.first())
         if (ids.length() > 0) quietly { Net.post(store.server!!, store.token, "notices/seen", JSONObject().put("ids", ids)) }
     }

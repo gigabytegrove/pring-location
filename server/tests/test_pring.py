@@ -238,3 +238,19 @@ def test_manage(c, monkeypatch, tmp_path):
     s = c.get("/api/server").json()
     assert s["positions"] == 0 and s["apk_built"] is None and s["database_bytes"] > 0
     assert c.get("/api/server", headers=connect(c, 1)).status_code == 403
+
+
+def test_app_update_offer(c, monkeypatch, tmp_path):
+    import json
+    apk = tmp_path / "pring.apk"
+    monkeypatch.setattr(settings, "APK_PATH", apk)
+    monkeypatch.setattr(settings, "PUBLIC_URL", "https://pring.test")
+    me = connect(c, 1)
+    sync = lambda: c.post("/api/points", json={"points": [], "app_version": "1.3.0 (29909000)"}, headers=me).json()
+    assert sync()["app"] is None and sync()["config"]["public_url"] == "https://pring.test"
+    apk.write_bytes(b"12345")
+    info = {"code": 29909001, "name": "1.3.1", "sha256": "ab", "size": 5}
+    apk.with_suffix(".json").write_text(json.dumps(info | {"source": "x"}))
+    assert sync()["app"] == info and c.get("/download/pring.apk").content == b"12345"
+    apk.write_bytes(b"123456")  # half-way through a new build
+    assert sync()["app"] is None

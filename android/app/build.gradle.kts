@@ -17,8 +17,9 @@ android {
         applicationId = "app.pring"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2.0"
+        // build-apk.sh passes the time of the build, so every new build counts as newer.
+        versionCode = (providers.gradleProperty("pring.versionCode").orNull ?: "4").toInt()
+        versionName = "1.3.0"
         resValue("string", "app_name", providers.gradleProperty("pring.appName").get())
     }
     // The interface is the same one the server shows in a browser, packed into the app.

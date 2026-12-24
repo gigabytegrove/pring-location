@@ -27,6 +27,11 @@ class Store(ctx: Context) {
     var sosSent get() = p.getBoolean("sos_sent", false); set(v) = p.edit(commit = true) { putBoolean("sos_sent", v) }
     var sosEnding get() = p.getBoolean("sos_ending", false); set(v) = p.edit(commit = true) { putBoolean("sos_ending", v) }
 
+    var updateCode get() = p.getInt("up_code", 0); set(v) = p.edit { putInt("up_code", v) }
+    var updateSeen get() = p.getLong("up_seen", 0); set(v) = p.edit { putLong("up_seen", v) }
+    var updateTried get() = p.getLong("up_tried", 0); set(v) = p.edit { putLong("up_tried", v) }
+    var updateTries get() = p.getInt("up_tries", 0); set(v) = p.edit { putInt("up_tries", v) }
+
     /** Other people's calls for help that someone already silenced on this phone. */
     var silenced: Set<String>
         get() = p.getStringSet("silenced", emptySet())!!.toSet()

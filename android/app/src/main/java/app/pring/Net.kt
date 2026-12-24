@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 class HttpError(val code: Int, message: String) : IOException(message)
 
 object Net {
+    const val VERSION = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS)
         .callTimeout(40, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS)
@@ -69,7 +70,7 @@ object Net {
     fun cancelUploads() = http.dispatcher.runningCalls().filter { it.request().url.encodedPath.endsWith("/points") }.forEach { it.cancel() }
 
     fun pair(server: String, code: String) = post(server, null, "pair", JSONObject()
-        .put("code", code).put("kind", "device").put("label", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)).put("app_version", BuildConfig.VERSION_NAME))
+        .put("code", code).put("kind", "device").put("label", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)).put("app_version", VERSION))
 
     fun socket(server: String, token: String, l: WebSocketListener, view: Boolean = false): WebSocket = http.newWebSocket(request(server, token, if (view) "ws?view=1" else "ws").build(), l)
 }

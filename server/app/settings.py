@@ -39,5 +39,6 @@ class Config(BaseModel):
     min_stay_s: int = Field(300, ge=60, le=3600)
     offline_after_s: int = Field(300, ge=60, le=86400)
     retention_days: int = Field(30, ge=1, le=3650)
+    auto_update: bool = True  # phones install new versions of the app by themselves
     units: str = Field("imperial", pattern="^(imperial|metric)$")
     emergency_number: str = Field("911", pattern=r"^[0-9+*#]{0,15}$")

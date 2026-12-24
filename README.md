@@ -32,7 +32,7 @@ Open `http://your-server:8420`, enter the setup code, and create your admin acco
 
 1. **Add a person** for each family member.
 2. **Connect phone** shows a QR code. Scan it with the phone's camera: the page it opens installs the app and connects it.
-3. In the app, allow the five items it lists. Location must be **Allow all the time**.
+3. In the app, allow the six items it lists. Location must be **Allow all the time**.
 
 The app builds on x86-64 Linux; Google does not publish the Android build tools for ARM Linux.
 
@@ -40,7 +40,25 @@ The app builds on x86-64 Linux; Google does not publish the Android build tools 
 
 Phones need to reach the server wherever they are. Use a VPN such as Tailscale or WireGuard, or an HTTPS reverse proxy. The app refuses plain `http://` for anything except private network addresses.
 
-For a reverse proxy, set `PRING_PUBLIC_URL=https://pring.example.com` and put the proxy's address in `PRING_TRUSTED_PROXIES`. WebSockets must be enabled (in Nginx Proxy Manager, the **Websockets Support** switch).
+**NPM Improved or Nginx Proxy Manager.** Add a proxy host:
+
+| Setting | Value |
+| --- | --- |
+| Domain | `pring.gigabytegrove.net` |
+| Scheme, host, port | `http`, the address of the Docker server, `8420` |
+| Websockets Support | On. Pings and alarms arrive late without it |
+| Cache Assets | Off |
+| Access List | Publicly accessible. A password there blocks the phones; Pring has its own sign-in |
+| SSL | A certificate, with Force SSL on |
+
+Then set these in `.env` and run `docker compose up -d pring`:
+
+```sh
+PRING_PUBLIC_URL=https://pring.gigabytegrove.net
+PRING_TRUSTED_PROXIES=192.168.1.20    # the proxy's address as Pring sees it; ranges such as 172.16.0.0/12 work too
+```
+
+Phones that were connected through a home address switch to the public one by themselves once they can reach it. It has to work from inside your home network too.
 
 ## Managing it
 
@@ -105,11 +123,16 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 ## Updating and backup
 
 ```sh
-git pull
-docker compose run --rm --build apk && docker compose up -d --build pring
+./update.sh
 ```
 
-Existing data is upgraded on first start. Phones update by opening `https://your-server/download/pring.apk`. Raise `versionCode` in `android/app/build.gradle.kts` when you change the app.
+This pulls the newest version, rebuilds the app if it changed, and restarts the server. Existing data is upgraded on first start.
+
+**Phones update themselves.** Each one hears about a new build within seconds, downloads it on Wi-Fi (or on mobile data after a day), and installs it once the app is closed and nobody is calling for help. It needs **Update by itself** allowed in the app's setup list. On Android 12 and newer this is silent; older versions show a notification to tap. Turn it off for everyone under **Settings, Tracking**. **Settings, Family** shows which phones still have an update waiting.
+
+Android accepts an update only if it is signed with the same key, so keep `signing/`.
+
+Google is bringing [developer verification](https://developer.android.com/developer-verification) to all certified Android phones from 2027. Installs and updates from outside a store may then need a one-time setting on each phone, or a free limited-distribution registration of the app.
 
 Back up `data/` (everything) and `signing/` (the app's signing key), with the server stopped. If you lose the key, phones must uninstall the app before they can install a new build.
 

@@ -213,3 +213,4 @@ code{font:700 1.0625rem ui-monospace,monospace;overflow-wrap:anywhere}
 .pin img.face{width:100%!important;height:100%!important;max-width:none!important}
 .found .fresh{font-weight:400}
 @media (max-height:760px){.dot.huge{width:140px;height:140px}.dot.huge .solid{font-size:3.5rem}}
+label.check.field{grid-template-columns:auto 1fr;gap:.8rem}

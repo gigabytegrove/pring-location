@@ -22,6 +22,7 @@ import androidx.core.app.NotificationManagerCompat
 object Notify {
     const val TRACKING_ID = 1
     private const val ATTENTION_ID = 2
+    private const val UPDATE_ID = 6
     private const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"
     private val c get() = Engine.ctx
 
@@ -83,6 +84,11 @@ object Notify {
     fun attention(text: String) = post(ATTENTION_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify)
         .setContentTitle(c.getString(R.string.not_sharing)).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).build())
+    /** Before Android 12, and whenever Android insists, installing takes one tap. */
+    fun update(confirm: Intent) = post(UPDATE_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify).setAutoCancel(true)
+        .setContentTitle(c.getString(R.string.update_ready)).setContentText(c.getString(R.string.update_tap))
+        .setContentIntent(PendingIntent.getActivity(c, 8, confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
+    fun updated() = NotificationManagerCompat.from(c).cancel(UPDATE_ID)
     fun clearAttention() = NotificationManagerCompat.from(c).cancel(ATTENTION_ID)
 }
 

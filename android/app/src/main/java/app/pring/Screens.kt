@@ -57,8 +57,8 @@ abstract class Screen : AppCompatActivity() {
     }
     private val watcher: () -> Unit = { if (!isDestroyed) draw() }
     protected open fun draw() = Unit
-    override fun onStart() { super.onStart(); Engine.watch(watcher); draw() }
-    override fun onStop() { super.onStop(); Engine.unwatch(watcher) }
+    override fun onStart() { super.onStart(); Engine.visible++; Engine.watch(watcher); draw() }
+    override fun onStop() { super.onStop(); Engine.visible--; Engine.unwatch(watcher) }
     protected fun view(uri: Uri) = try { startActivity(Intent(Intent.ACTION_VIEW, uri)); true } catch (_: ActivityNotFoundException) { false }
 }
 
@@ -285,8 +285,10 @@ class PhoneActivity : Screen() {
         row(b.notify, R.drawable.ic_bell, R.string.p_notify, R.string.p_notify_why, Access.notifications(this)) { if (Build.VERSION.SDK_INT >= 33) notifyAsk.launch(Manifest.permission.POST_NOTIFICATIONS) else openSettings() }
         row(b.battery, R.drawable.ic_battery, R.string.p_battery, R.string.p_battery_why, Access.battery(this)) { go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)) }
         row(b.screen, R.drawable.ic_phone, R.string.p_screen, R.string.p_screen_why, Access.fullScreen(this)) { go(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) }
-        val done = listOf(Access.fineLocation(this), Access.background(this), Access.notifications(this), Access.battery(this), Access.fullScreen(this)).count { it }
-        b.progress.text = if (done == 5) getString(R.string.all_allowed) else getString(R.string.progress, done)
+        row(b.update, R.drawable.ic_update, R.string.p_update, R.string.p_update_why, Access.install(this)) { go(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkg)) }
+        b.version.text = getString(if (Updater.waiting != null) R.string.version_waiting else R.string.version, BuildConfig.VERSION_NAME)
+        val done = listOf(Access.fineLocation(this), Access.background(this), Access.notifications(this), Access.battery(this), Access.fullScreen(this), Access.install(this)).count { it }
+        b.progress.text = if (done == 6) getString(R.string.all_allowed) else getString(R.string.progress, done)
         b.back.setText(if (Access.all(this)) R.string.open_map else R.string.later)
     }
 

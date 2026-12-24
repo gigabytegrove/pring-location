@@ -579,6 +579,8 @@ function personForm(u) {
 }
 
 /* ---- settings ---- */
+/* Phones report "1.3.0 (29909000)": the name people read and the build number that decides. */
+const appName = v => (v || '').replace(/ \(.*/, ''), appCode = v => +(/\((\d+)\)/.exec(v || '')?.[1] || 0);
 const FIELDS = [
   ['ping_interval_s', 'Send location every', 'seconds', 5, 3600, 'Applies to every phone within moments. Shorter is more exact and uses more battery.'],
   ['stationary_interval_s', 'When staying put, send every', 'seconds', 5, 3600, 'Set higher than the line above, such as 60, to save battery.'],
@@ -600,15 +602,16 @@ async function settingsView(box) {
   box.replaceChildren(h('.settings', {},
     h('section.group', {}, h('.title', {}, h('h1', {}, adm ? 'Family' : 'My phone'), adm && h('button.primary', { onclick: () => personForm() }, icon('plus'), 'Add a person')),
       h('.people', {}, (adm ? users : [me]).map(u => { const p = who(u.id) || u; return h('.person', {}, avatar(p),
-        h('span.who', {}, h('strong', {}, u.name, !!u.admin && h('span.badge', {}, 'Admin')), h('span.fresh', {}, p.paired ? `${p.phone || 'Phone'} connected${p.app_version ? `, app ${p.app_version}` : ''}` : 'No phone connected')),
+        h('span.who', {}, h('strong', {}, u.name, !!u.admin && h('span.badge', {}, 'Admin')), h('span.fresh', {}, p.paired ? `${p.phone || 'Phone'} connected${p.app_version ? `, app ${appName(p.app_version)}` : ''}${srv?.app && p.app_version && appCode(p.app_version) < srv.app.code ? ', update waiting' : ''}` : 'No phone connected')),
         h('.row', {}, h('button' + (p.paired ? '' : '.primary'), { onclick: run(() => connectPhone(p)) }, icon('phone'), p.paired ? 'Replace phone' : 'Connect phone'), adm && h('button.round', { onclick: () => personForm(u), 'aria-label': `Edit ${u.name}` }, icon('edit')))); }))),
     adm && h('section.group', {}, h('h1', {}, 'Tracking'), h('form.fields', { onsubmit: async e => {
-      e.preventDefault(); const f = e.target, b = { units: f.units.value, emergency_number: f.emergency_number.value };
+      e.preventDefault(); const f = e.target, b = { units: f.units.value, emergency_number: f.emergency_number.value, auto_update: f.auto_update.checked };
       for (const [k] of FIELDS) b[k] = +f[k].value;
       try { await api('config', 'PUT', b); cErr.textContent = ''; toast('Settings saved and sent to every phone'); } catch (x) { cErr.textContent = x.message; }
     } }, FIELDS.map(([k, l, unit, min, max, help]) => field(l, help, h('input', { type: 'number', name: k, min, max, required: true, value: c[k] }), unit)),
       field('Units', null, h('select', { name: 'units' }, h('option', { value: 'imperial', selected: c.units === 'imperial' }, 'Miles and feet'), h('option', { value: 'metric', selected: c.units === 'metric' }, 'Kilometers and meters'))),
       field('Emergency number', 'Offered as a call button after someone calls for help. Leave empty to hide it.', h('input', { name: 'emergency_number', value: c.emergency_number, pattern: '[0-9+*#]{0,15}', inputMode: 'tel' })),
+      h('label.check.field', {}, h('input', { type: 'checkbox', name: 'auto_update', checked: c.auto_update !== false }), h('span', {}, 'Update the app on phones automatically', h('small', {}, 'Phones install each new build from this server when the app is closed.'))),
       cErr, h('.savebar', {}, h('button.primary', { type: 'submit' }, 'Save tracking settings')))),
     adm && h('section.group', {}, h('.title', {}, h('h1', {}, 'Home Assistant'),
       h('button', { onclick: run(async () => { const k = await api('ha/pair-code', 'POST', { origin: location.origin }); open(h('.pair', {}, h('h1', {}, 'Connect Home Assistant'), h('p', {}, 'In Home Assistant, open Settings, Devices & services, Add integration, choose Pring, and enter:'), codes(k), h('p.soft', {}, `The code works once, for ${k.minutes} minutes.`), h('.row', {}, h('button.primary', { onclick: () => { dlg.close(); drawPanel(); } }, 'Done')))); }) }, icon('plus'), 'Connect')),
@@ -616,7 +619,7 @@ async function settingsView(box) {
     adm && h('section.group', {}, h('h1', {}, 'Server'), h('dl.codes.status', {},
       h('dt', {}, 'Version'), h('dd', {}, srv.version),
       h('dt', {}, 'Address for phones'), h('dd', {}, srv.public_url || `${location.origin} (set PRING_PUBLIC_URL to use one everywhere)`),
-      h('dt', {}, 'Android app'), h('dd', {}, srv.apk_built ? h('a', { href: '/download/pring.apk' }, 'Download') : 'Not built yet. Run: docker compose run --rm --build apk', srv.apk_built && `, built ${dayClock(srv.apk_built)}`),
+      h('dt', {}, 'Android app'), h('dd', {}, srv.apk_built ? h('a', { href: '/download/pring.apk' }, 'Download') : 'Not built yet. Run: ./update.sh', srv.app && ` ${srv.app.name}`, srv.apk_built && `, built ${dayClock(srv.apk_built)}`),
       h('dt', {}, 'Stored positions'), h('dd', {}, srv.positions.toLocaleString(), srv.oldest && ` since ${new Date(srv.oldest).toLocaleDateString()}`),
       h('dt', {}, 'Disk space'), h('dd', {}, `${mb(srv.database_bytes)} of history, ${mb(srv.map_bytes)} of maps`))),
     h('section.group', {}, h('.title', {}, h('h1', {}, 'My sign-in'), h('button', { onclick: run(async () => { await api('logout', 'POST'); location.reload(); }) }, icon('exit'), 'Sign out')),
@@ -660,6 +663,8 @@ function drawAlerts() {
         (mine || S.me.admin) && h('button.ghosted', { onclick: run(async () => { if (await ask('End this call for help?', 'Every phone stops alerting.', 'End it')) await api(`sos/${s.id}/end`, 'POST'); }) }, 'End')));
   });
   if (!S.live && S.people.length) kids.unshift(h('.offline', {}, icon('alert'), native ? `Offline. Showing what this phone saved${S.asOf ? ` ${now() - S.asOf < 72e6 ? `at ${clock(S.asOf)}` : dayClock(S.asOf)}` : ''}.` : 'Not connected to the server. Trying again. Positions may be out of date.'));
+  // Apps from before 1.2 show this page straight from the server and can't update themselves yet.
+  if (S.me?.kind === 'app' && !native) kids.push(h('.offline', {}, icon('phone'), `One last update by hand: open ${S.config.public_url || location.origin}/download/pring.apk in this phone's browser and install it. After that the app updates itself.`));
   $('#alerts').replaceChildren(...kids);
   if ($('.sosbtn')) $('.sosbtn').hidden = S.sos.some(s => s.user_id === S.me.id);
   document.title = S.sos.length ? `HELP: ${S.sos.map(s => s.name).join(', ')}` : S.config.app_name || 'Pring';

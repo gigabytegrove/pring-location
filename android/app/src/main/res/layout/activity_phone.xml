@@ -11,8 +11,10 @@
 <include android:id="@+id/notify" layout="@layout/row_access" />
 <include android:id="@+id/battery" layout="@layout/row_access" />
 <include android:id="@+id/screen" layout="@layout/row_access" />
+<include android:id="@+id/update" layout="@layout/row_access" />
 </LinearLayout>
 <com.google.android.material.button.MaterialButton android:id="@+id/back" style="@style/Big"   android:layout_marginTop="18dp" />
+<TextView android:id="@+id/version" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center" android:layout_marginTop="14dp" android:textSize="15sp" android:textColor="@color/soft" />
 <com.google.android.material.button.MaterialButton android:id="@+id/disconnect" style="@style/Big.Quiet" android:text="@string/disconnect_this"  android:textColor="@color/sos_text" />
 </LinearLayout>
 </ScrollView>

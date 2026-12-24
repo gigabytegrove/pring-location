@@ -45,6 +45,8 @@ object Engine {
     /** Set by the service while it runs. */
     @Volatile var onConfig: (() -> Unit)? = null
     @Volatile var fixNow: (() -> Unit)? = null
+    /** How many of this app's screens are showing. */
+    @Volatile var visible = 0
 
     fun init(c: Context) {
         ctx = c.applicationContext
@@ -93,7 +95,7 @@ object Engine {
                 val (points, last) = queue.batch()
                 val (level, charging) = battery()
                 val body = JSONObject().put("points", points).put("charging", charging).put("gps", gpsState())
-                    .put("app_version", BuildConfig.VERSION_NAME).apply { level?.let { put("battery", it) } }
+                    .put("app_version", Net.VERSION).apply { level?.let { put("battery", it) } }
                 val reply = try { Net.post(server, token, "points", body) } catch (e: HttpError) {
                     if (e.code != 422) throw e
                     Log.e(TAG, "Server refused a batch of ${points.length()} locations; skipping it", e)
@@ -106,7 +108,7 @@ object Engine {
         } catch (e: HttpError) {
             if (e.code == 401) disconnected() else lastError = e.message
         } catch (e: IOException) {
-            lastError = "Can't reach the server"
+            lastError = "Can't reach the server"; move()
         } catch (e: org.json.JSONException) {
             Log.e(TAG, "Unreadable reply from the server", e); lastError = "The server sent a reply this app can't read. Update the app."
         }
@@ -126,7 +128,7 @@ object Engine {
     }
 
     fun heartbeat(interval: Long) = handler.post {
-        if (store.paired) keepCopy()
+        if (store.paired) { keepCopy(); Updater.consider() }
         pushSos()
         if (SystemClock.elapsedRealtime() - lastUpload > interval * 3 / 2) upload()
     }
@@ -148,6 +150,7 @@ object Engine {
     fun sync(j: JSONObject) {
         val cfg = j.getJSONObject("config")
         if (cfg.toString() != store.config.toString()) { store.config = cfg; onConfig?.let { main.post(it) } }
+        Updater.offered(j.optJSONObject("app")); move()
         j.getJSONArray("pings").each(::pinged)
         val active = ArrayList<JSONObject>().apply { j.getJSONArray("sos").each { add(it) } }
         val mine = active.firstOrNull { it.getInt("user_id") == store.personId }
@@ -269,6 +272,21 @@ object Engine {
         store.server = server; store.person = reply.getString("person"); store.personId = reply.getInt("user_id")
         store.config = reply.getJSONObject("config"); store.token = reply.getString("token")
         lastError = null; changed()
+    }
+
+    private var asked = -HOUR
+
+    /** The server got a public https address: use it from now on, once it is proven to be the same server. */
+    private fun move() {
+        val to = store.config.optString("public_url").let(Net::cleanServer) ?: return
+        val from = store.server ?: return; val now = SystemClock.elapsedRealtime()
+        if (to == from || !to.startsWith("https://") || now - asked < 60_000) return
+        asked = now
+        val token = store.token
+        kotlin.concurrent.thread(name = "pring-move") {
+            val same = try { JSONObject(Net.get(to, token, "me").decodeToString()).optInt("id") == store.personId } catch (_: IOException) { false } catch (_: org.json.JSONException) { false }
+            if (same) handler.post { if (store.server == from) { store.server = to; onConfig?.let { main.post(it) }; upload() } }
+        }
     }
 
     private fun disconnected() { forget(); Notify.attention(ctx.getString(R.string.was_disconnected)) }

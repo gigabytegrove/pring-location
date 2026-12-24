@@ -18,5 +18,6 @@ object Access {
     fun battery(c: Context) = c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
     fun fullScreen(c: Context) = Build.VERSION.SDK_INT < 34 || c.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
     fun install(c: Context) = c.packageManager.canRequestPackageInstalls()
+    fun missing(c: Context) = listOf(fineLocation(c), background(c), notifications(c), battery(c), fullScreen(c), install(c)).count { !it }
     fun all(c: Context) = fineLocation(c) && background(c) && notifications(c) && battery(c) && fullScreen(c) && install(c)
 }

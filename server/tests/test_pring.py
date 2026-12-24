@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main, settings
+from app.db import DB
 from app.tracking import Fix, Place, locate, timeline
 
 HOME, WORK = Place(1, "Home", 40.0, -75.0, 100), Place(2, "Work", 40.05, -75.0, 120)
@@ -74,6 +75,9 @@ def socket(c, headers, query=""):
 def c(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
     monkeypatch.setattr("app.db.DATA_DIR", tmp_path)
+    monkeypatch.setattr("app.backup.DATA_DIR", tmp_path)
+    monkeypatch.setattr("app.backup.BACKUP_DIR", tmp_path / "backups")
+    monkeypatch.setattr(settings, "BACKUP_DIR", tmp_path / "backups")
     main.attempts.clear()
     with TestClient(main.app, headers=H) as c:
         code = main.db.one("SELECT value FROM kv")["value"]
@@ -356,3 +360,110 @@ def test_public_address(c, monkeypatch):
     assert put("").json()["url"] is None
     r = c.get("/api/server", headers={"X-Forwarded-Proto": "https"}).json()
     assert r["untrusted_proxy"]
+
+
+def report(c, who, lat, minutes, end, lon=-75.0, **k):
+    """A phone standing still for some minutes, ending `end` minutes ago."""
+    now = int(time.time() * 1000) - end * MIN
+    pts = [{"ts": now - minutes * MIN + i * 15_000, "lat": lat, "lon": lon, "acc": 5, "speed": 0} for i in range(minutes * 4 + 1)]
+    r = c.post("/api/points", json={"points": pts, "battery": 80} | k, headers=who)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_place_alerts(c):
+    sam = c.post("/api/people", json={"name": "Sam", "child": True}).json()["id"]
+    lee = c.post("/api/people", json={"name": "Lee", "role": "friend"}).json()["id"]
+    brad, s, l = connect(c, 1), connect(c, sam), connect(c, lee)
+    home = c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100}).json()["id"]
+    school = c.post("/api/places", json={"name": "School", "lat": 41, "lon": -75, "radius": 100}).json()["id"]
+    assert c.put(f"/api/places/{school}/alerts", json=[{"target": sam, "arrive": True, "leave": True}], headers=brad).status_code == 200
+    assert c.put(f"/api/places/{school}/alerts", json=[{"target": sam, "arrive": True}], headers=l).status_code == 404
+    report(c, s, 40, 10, 50)                      # first sight at home: not news
+    report(c, s, 41, 1, 40)                       # a minute there: not yet...
+    report(c, s, 41, 5, 30)                       # ...now it is
+    report(c, s, 41.0011, 1, 28)                  # one minute just outside the edge is drift, not leaving
+    report(c, s, 41, 3, 24)
+    report(c, s, 40.5, 2, 10)
+    kinds = [(e["kind"], e["place"]) for e in c.get("/api/activity").json()][::-1]
+    assert kinds == [("leave", "Home"), ("arrive", "School"), ("leave", "School")]
+    n = c.post("/api/points", json={"points": []}, headers=brad).json()["notices"]
+    assert [(x["kind"], x["name"], x["place"]) for x in n] == [("arrive", "Sam", "School"), ("leave", "Sam", "School")]
+    c.post("/api/notices/seen", json={"ids": [x["id"] for x in n]}, headers=brad)
+    assert c.post("/api/points", json={"points": []}, headers=brad).json()["notices"] == []
+    assert c.get("/api/activity", headers=l).json() == []  # Lee may not see Sam at all
+
+
+def test_battery_and_quiet_alerts(c):
+    sam = c.post("/api/people", json={"name": "Sam"}).json()["id"]
+    brad, s = connect(c, 1), connect(c, sam)
+    up = lambda **k: c.post("/api/points", json={"points": []} | k, headers=s)
+    for level in (30, 15, 14, 16, 12):
+        up(battery=level)
+    up(battery=12, charging=True); up(battery=13)
+    notes = lambda: [x["kind"] for x in c.post("/api/points", json={"points": []}, headers=brad).json()["notices"]]
+    assert notes() == ["low_battery", "low_battery"]
+    main.db.run("UPDATE phones SET last_seen=last_seen-7200000 WHERE user_id=?", sam)
+    main.minute(); main.minute()
+    assert notes().count("quiet") == 1
+    c.put("/api/alerts", json={"battery": False, "number": "+1 555 0100"}, headers=brad)
+    up(battery=60); up(battery=5)
+    assert notes().count("low_battery") == 2
+    assert up().json()["contacts"] == [{"name": "Brad", "number": "+1 555 0100"}]
+
+
+def test_driving(c):
+    me = connect(c, 1)
+    now = int(time.time() * 1000)
+    f = walk(now - 60 * MIN, [(10, 40.0, 40.0), (10, 40.0, 40.1), (10, 40.1, 40.1)])
+    pts = [{"ts": x.ts, "lat": x.lat, "lon": x.lon, "acc": 5, "speed": 18 if x.speed else 0} for x in f]
+    drive = [{"ts": now - 45 * MIN, "kind": "brake", "value": 5}, {"ts": now - 44 * MIN, "kind": "phone", "value": 40}, {"ts": now - 5 * MIN, "kind": "brake", "value": 9}]
+    assert c.post("/api/points", json={"points": pts, "drive": drive}, headers=me).status_code == 200
+    r = c.get("/api/people/1/driving").json()
+    assert len(r["trips"]) == 1 and r["brakes"] == 1 and r["phone_s"] == 40 and 10_000 < r["distance_m"] < 12_000 and r["max_speed"] == 18
+
+
+def test_address(c):
+    import httpx
+    asked = []
+
+    def answer(q):
+        asked.append(q)
+        return httpx.Response(200, json={"lat": "40", "lon": "-75", "name": "", "display_name": "12, Elm St", "boundingbox": ["40", "40", "-75", "-75"],
+                                         "address": {"house_number": "12", "road": "Elm St", "town": "Elmville"}})
+    main.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    for _ in range(2):
+        assert c.post("/api/address", json={"lat": 40.5, "lon": -75}).json()["address"] == "12 Elm St, Elmville"
+    assert len(asked) == 1
+    me = connect(c, 1)
+    report(c, me, 40.5, 10, 1)
+    now = int(time.time() * 1000)
+    assert c.get("/api/people/1/history", params={"start": now - 86_400_000, "end": now}).json()["segments"][0]["address"] == "12 Elm St, Elmville"
+
+
+def test_backup_and_restore(c, tmp_path):
+    from app import backup
+    name = c.post("/api/backups").json()["name"]
+    assert c.get("/api/backups").json()[0]["name"] == name
+    assert c.get(f"/api/backups/{name}").content[:2] == b"\x1f\x8b"
+    assert c.get("/api/backups/..%2Fpring.db").status_code == 404
+    assert c.get("/api/backups", headers=connect(c, 1)).status_code == 403
+    c.post("/api/people", json={"name": "Later"})
+    main.db.c.close()
+    backup.restore(name)
+    main.db = DB(tmp_path / "pring.db")
+    assert [p["name"] for p in c.get("/api/people").json()] == ["Brad"]
+
+
+def test_unlock_in_app(c):
+    kid = c.post("/api/people", json={"name": "Sam"}).json()["id"]
+    me, sam = connect(c, 1), connect(c, kid)
+    assert c.post("/api/unlock", json={"password": "correct horse"}, headers=sam).status_code == 403
+    assert c.post("/api/unlock", json={"password": "wrong"}, headers=me).status_code == 403
+    t = {"Authorization": "Bearer " + c.post("/api/unlock", json={"password": "correct horse"}, headers=me).json()["token"]}
+    assert c.put("/api/config", json={"ping_interval_s": 20}, headers=t).status_code == 200
+    cfg = c.get("/api/state").json()["config"]
+    assert cfg["ping_interval_s"] == 20 and cfg["retention_days"] == 30
+    c.put("/api/config", json={"retention_days": 60})
+    assert c.get("/api/state").json()["config"]["ping_interval_s"] == 20  # the rest stays
+    assert c.put("/api/config", json={"retention_days": 0}).status_code == 422

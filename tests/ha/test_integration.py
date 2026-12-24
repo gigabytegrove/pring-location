@@ -93,6 +93,11 @@ async def test_everything(hass, server):
     assert [e.data["active"] for e in sos] == [True, False]
     assert moved[0].data["from"] == "Home" and moved[0].data["to"] is None
 
+    news = async_capture_events(hass, "pring_alert")
+    await sock.send_json({"type": "event", "event": {"id": 1, "ts": 1, "user_id": 1, "name": "Sam", "kind": "low_battery", "place": None, "value": "9"}})
+    await settle(hass, lambda: news)
+    assert news[0].data["kind"] == "low_battery" and news[0].data["value"] == "9"
+
     dev = dr.async_get(hass).devices.get_devices_for_config_entry_id(r["result"].entry_id)[0]
     a = await hass.services.async_call("pring", "location_at", {"device_id": dev.id, "time": "2026-01-02 03:04:00"}, blocking=True, return_response=True)
     assert a["place"] == "Home" and a["duration_min"] == 20

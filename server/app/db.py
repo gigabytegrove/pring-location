@@ -36,6 +36,22 @@ CREATE TABLE IF NOT EXISTS sees(
   viewer INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   target INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   allow INTEGER NOT NULL, PRIMARY KEY(viewer, target));
+CREATE TABLE IF NOT EXISTS events(
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, place_id INTEGER REFERENCES places(id) ON DELETE SET NULL, value TEXT);
+CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE TABLE IF NOT EXISTS notices(
+  event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  to_user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, delivered INTEGER, PRIMARY KEY(event_id, to_user));
+CREATE TABLE IF NOT EXISTS watches(
+  viewer INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  place_id INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE,
+  arrive INTEGER NOT NULL, leave INTEGER NOT NULL, PRIMARY KEY(viewer, target, place_id));
+CREATE TABLE IF NOT EXISTS drive_events(
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, ts INTEGER NOT NULL, kind TEXT NOT NULL,
+  value REAL, PRIMARY KEY(user_id, ts, kind)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS addresses(cell TEXT PRIMARY KEY, address TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS places(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, radius REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS pings(
@@ -118,6 +134,11 @@ class DB:
         if "role" not in columns("users"):
             self.c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'family'")
             self.c.execute("ALTER TABLE users ADD COLUMN child INTEGER NOT NULL DEFAULT 0")
+        for table, name, kind in (("users", "prefs", "TEXT NOT NULL DEFAULT '{}'"), ("users", "number", "TEXT NOT NULL DEFAULT ''"),
+                                  ("phones", "low", "INTEGER NOT NULL DEFAULT 0"), ("phones", "quiet", "INTEGER NOT NULL DEFAULT 0"),
+                                  ("sos", "reason", "TEXT NOT NULL DEFAULT 'help'")):
+            if name not in columns(table):
+                self.c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
         if "friends" not in columns("places"):
             self.c.execute("ALTER TABLE places ADD COLUMN friends INTEGER NOT NULL DEFAULT 0")
         if "owner" not in columns("places"):

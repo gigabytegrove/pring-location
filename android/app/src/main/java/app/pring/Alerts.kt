@@ -23,7 +23,7 @@ object Notify {
     const val TRACKING_ID = 1
     private const val ATTENTION_ID = 2
     private const val UPDATE_ID = 6
-    private const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"
+    private const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"; private const val NEWS = "news"
     private val c get() = Engine.ctx
 
     fun channels(c: Context) {
@@ -34,6 +34,7 @@ object Notify {
                 .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             enableVibration(true); vibrationPattern = longArrayOf(0, 250, 120, 250, 120, 500)
         })
+        m.createNotificationChannel(NotificationChannel(NEWS, c.getString(R.string.ch_news), NotificationManager.IMPORTANCE_DEFAULT))
         // Silent on purpose: Siren plays the alarm, looping, on the alarm volume.
         m.createNotificationChannel(NotificationChannel(HELP, c.getString(R.string.ch_help), NotificationManager.IMPORTANCE_HIGH).apply {
             setSound(null, null); lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setBypassDnd(true)
@@ -61,14 +62,38 @@ object Notify {
             .setAutoCancel(true).addAction(0, c.getString(R.string.im_ok), ok)
             .setContentIntent(open(MainActivity::class.java, id.hashCode()) { action = "ping:$id"; putExtra("ping", id) }).build())
     }
+    fun notice(n: org.json.JSONObject) {
+        val name = n.getString("name"); val place = n.optString("place"); val value = n.optString("value")
+        val time = android.text.format.DateUtils.formatDateTime(c, n.getLong("ts"), android.text.format.DateUtils.FORMAT_SHOW_TIME)
+        val text = when (n.getString("kind")) {
+            "arrive" -> c.getString(R.string.n_arrive, name, place); "leave" -> c.getString(R.string.n_leave, name, place)
+            "low_battery" -> c.getString(R.string.n_battery, name, value); "quiet" -> c.getString(R.string.n_quiet, name)
+            "location_off" -> c.getString(R.string.n_off, name); else -> return // from a newer server
+        }
+        post(7, n.getString("id"), NotificationCompat.Builder(c, NEWS).setSmallIcon(R.drawable.ic_notify).setContentTitle(text).setContentText(time)
+            .setWhen(n.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).build())
+    }
+
+    fun crash() {
+        val open = open(CrashActivity::class.java, 10)
+        post(8, null, NotificationCompat.Builder(c, HELP).setSmallIcon(R.drawable.ic_notify).setColor(c.getColor(R.color.sos)).setColorized(true)
+            .setContentTitle(c.getString(R.string.crash_title)).setContentText(c.getString(R.string.crash_short)).setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MAX).setCategory(NotificationCompat.CATEGORY_ALARM).setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(open).setFullScreenIntent(open, true).build())
+        if (Engine.visible > 0) c.startActivity(Intent(c, CrashActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    fun crashOver() = NotificationManagerCompat.from(c).cancel(8)
+
     fun pingDone(id: String) = NotificationManagerCompat.from(c).cancel(id, 3)
+
+    private fun trouble(id: String, name: String) = c.getString(if (Engine.alerts.any { it.getString("id") == id && it.optString("reason") == "crash" }) R.string.may_have_crashed else R.string.needs_help, name)
 
     fun sos(id: String, name: String, quiet: Boolean = false) {
         val open = open(AlarmActivity::class.java, id.hashCode()) { putExtra("id", id) }
         val go = PendingIntent.getBroadcast(c, id.hashCode(), Intent(c, ReplyReceiver::class.java).setAction("sos").putExtra("id", id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         post(4, id, NotificationCompat.Builder(c, HELP).setSmallIcon(R.drawable.ic_notify).setColor(c.getColor(R.color.sos)).setColorized(true)
-            .setContentTitle(c.getString(R.string.needs_help, name)).setContentText(c.getString(R.string.needs_help_text)).setOngoing(true).setOnlyAlertOnce(true)
+            .setContentTitle(trouble(id, name)).setContentText(c.getString(R.string.needs_help_text)).setOngoing(true).setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_MAX).setCategory(NotificationCompat.CATEGORY_ALARM).setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(open).apply { if (!quiet) { setFullScreenIntent(open, true); addAction(0, c.getString(R.string.responding), go) } }.build())
     }

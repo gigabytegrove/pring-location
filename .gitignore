@@ -1,5 +1,6 @@
 .env
 /data/
+/backups/
 /apk/*
 !/apk/.gitkeep
 /signing/*

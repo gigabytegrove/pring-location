@@ -8,6 +8,8 @@ services:
       - "${PRING_BIND:-0.0.0.0}:${PRING_PORT:-8420}:8420"
     environment:
       PRING_NAME: "${PRING_NAME:-Pring}"
+      PRING_BACKUP_DIR: /backups
+      TZ: "${TZ:-America/New_York}"
       PRING_PUBLIC_URL: "${PRING_PUBLIC_URL:-}"
       PRING_TRUSTED_PROXIES: "${PRING_TRUSTED_PROXIES:-127.0.0.1}"
       PRING_TILE_URL: "${PRING_TILE_URL:-https://tile.openstreetmap.org/{z}/{x}/{y}.png}"
@@ -17,6 +19,7 @@ services:
     volumes:
       - "${PRING_DATA_DIR:-./data}:/data"
       - ./apk:/apk:ro
+      - "${PRING_BACKUP_DIR:-./backups}:/backups"
     read_only: true
     tmpfs: [/tmp]
     security_opt: ["no-new-privileges:true"]

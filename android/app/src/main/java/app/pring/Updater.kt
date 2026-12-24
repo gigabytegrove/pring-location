@@ -44,10 +44,10 @@ object Updater {
             now - s.updateTried > (if (s.updateTries == 0) 0 else if (s.updateTries < 5) HOUR else 24 * HOUR)
     }
 
-    fun consider() {
+    fun consider(now: Boolean = false) = consider(System.currentTimeMillis(), now)
+    private fun consider(now: Long, asked: Boolean) {
         val app = waiting ?: return
-        val now = System.currentTimeMillis()
-        if (!ready(now, Engine.ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) || !busy.compareAndSet(false, true)) return
+        if (!ready(now, !asked && Engine.ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered) || !busy.compareAndSet(false, true)) return
         Engine.store.updateTried = now; Engine.store.updateTries++
         thread(name = "pring-update") {
             try { fetch(app)?.let { install(it, app.getInt("code")) } }

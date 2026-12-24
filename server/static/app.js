@@ -27,7 +27,7 @@ const ICONS = {
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>', plus: '<path d="M12 5v14M5 12h14"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', move: '<path d="M6 17l5-5-5-5M13 17l5-5-5-5"/>',
   fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>', phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/>',
-  camera: '<path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.5"/>', search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>', alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2v.1"/>', exit: '<path d="M13 4h6v16h-6M10 8l-4 4 4 4M6 12h9"/>', save: '<path d="M6 4h12v16l-6-4-6 4z"/>',
+  map: '<path d="M9 4L3 6.5V20l6-2.5 6 2.5 6-2.5V4l-6 2.5zM9 4v13.5M15 6.5V20"/>', list: '<path d="M12 4a8.5 8.5 0 1 1-8 5.5M4 4v5.5h5.5M12 8v4.5l3 2"/>', car: '<path d="M4 16v-4l2-5.5h12L20 12v4zM4 12h16M7 16v2.5M17 16v2.5"/>', shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9.5C7.5 20 4 17 4 12V6z"/>', server: '<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5v.1M8 16.5v.1"/>', disk: '<path d="M12 3v10M8 9.5l4 4 4-4M4 16v4h16v-4"/>', lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', next: '<path d="M9 6l6 6-6 6"/>', camera: '<path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.5"/>', search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>', alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2v.1"/>', exit: '<path d="M13 4h6v16h-6M10 8l-4 4 4 4M6 12h9"/>', save: '<path d="M6 4h12v16l-6-4-6 4z"/>',
   home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14c1.5 2.5 5.5 2.5 7 0M9 9.5v.1M15 9.5v.1"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', help: '<path d="M12 3l10 17.5H2z"/><path d="M12 10v4.5M12 17.5v.1"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>', stop: '<circle cx="12" cy="12" r="3.5"/><circle cx="12" cy="12" r="8.5"/>',
 };
 function icon(name) { const t = document.createElement('template'); t.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`; return t.content.firstChild; }
@@ -47,6 +47,8 @@ if (native) native.onmessage = e => {
   const m = JSON.parse(e.data);
   if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); w?.(m); }
   else if (m.live) { S.live = true; receive(m.live); }
+  else if (m.back) goBack();
+  else if (m.status) { S.phone = m.status; drawHeader(); }
   else if (m.local) receive({ type: 'person', person: m.local });
   else if (m.online === false && S.live) { S.live = false; S.asOf = Date.now(); offline(); }
 };
@@ -54,6 +56,7 @@ const askNative = (path, method, body) => new Promise(ok => { const id = ++calls
 async function api(path, method = 'GET', body) {
   if (native) {
     const m = await askNative(path, method, body);
+    if (m.locked) S.me.admin = false;
     if (m.error) throw new Error(m.error);
     return m.saved ? { ...m.data, saved: m.saved } : m.data;
   }
@@ -139,7 +142,7 @@ function receive(m) {
   if (m.type === 'state') {
     const back = !S.live || S.redo; S.redo = false;
     const first = !S.people.length;
-    Object.assign(S, { people: m.people, places: m.places, sos: m.sos, config: m.config, role: m.role || 'family', live: !m.saved });
+    Object.assign(S, { people: m.people, places: m.places, sos: m.sos, config: m.config, role: m.role || 'family', mayAdmin: !!m.may_admin, live: !m.saved });
     if (m.saved) { S.asOf = m.now; S.redo = true; } else S.skew = m.now - Date.now();
     if (back && !m.saved) tiles?.redraw();
     retry = 1000;
@@ -166,6 +169,8 @@ function receive(m) {
     if (S.view === 'people') drawPanel();
     if (S.sel === p.to_user) drawHead();
     setTimeout(() => { if (S.pings[p.to_user]?.id === p.id) { delete S.pings[p.to_user]; drawPins(); if (S.view === 'people') drawPanel(); if (S.sel === p.to_user && S.view === 'person') drawHead(); } }, p.answered ? 15000 : 60000);
+  } else if (m.type === 'event') {
+    if (S.view === 'activity' && S.feed) { S.feed.unshift(m.event); drawFeed(); }
   } else if (m.type === 'sos') {
     S.sos = S.sos.filter(s => s.id !== m.sos.id);
     if (!m.sos.ended) S.sos.push(m.sos); else toast(`${m.sos.name}'s call for help was ended by ${m.sos.ended_by}.`);
@@ -235,13 +240,16 @@ function fitAll() {
 
 /* ---- navigation ---- */
 function go(view, id = null) {
+  if (view !== 'settings') S.section = null; else if (S.view === 'settings' && !id) S.section = null;
+  if (view === 'settings') { S.section = id; id = null; }
   clearTimeout(histTimer); // or it would soon ask for the history of nobody
   S.view = view; S.sel = id; S.hist = null; S.scrub = null; win = null; stopDraft();
   trail.clearLayers(); ghost?.remove(); ghost = null;
   $('.shell').className = 'shell v-' + view;
   $('.ribbon')?.remove();
   drawPanel(); drawPins(); $('.scroll').scrollTop = 0;
-  if (phoneSize.matches) snap(view === 'settings' ? 2 : 1);
+  drawHeader();
+  if (phoneSize.matches) snap(1);
   if (view === 'people') fitAll();
   if (view === 'person') {
     const p = who(id);
@@ -250,13 +258,22 @@ function go(view, id = null) {
   }
 }
 
+/* Android's back button: closes what is open, then returns to the map, then leaves the app. */
+function goBack() {
+  if (dlg.open) { dlg.dispatchEvent(new Event('cancel')); dlg.close(); }
+  else if (draft) { stopDraft(); drawPanel(); }
+  else if (S.view === 'settings' && S.section) go('settings');
+  else if (S.view !== 'people') go('people');
+  else api('app/background', 'POST');
+}
+
 /* The sheet on phones: drag or tap the handle between low, half and full height. */
 let level = 1;
-function snap(n) { level = Math.max(0, Math.min(2, n)); const s = $('.shell'); s.style.setProperty('--sheet', [`${$('.top').offsetHeight + 12}px`, S.view === 'people' ? '282px' : '50%', '92%'][level]); s.dataset.level = level; }
+function snap(n) { level = Math.max(0, Math.min(2, n)); const s = $('.shell'); s.style.setProperty('--sheet', [`${$('.top').offsetHeight + 8}px`, S.view === 'people' ? '208px' : '54%', '96%'][level]); s.dataset.level = level; }
 function makeSheet(grab, panel) {
   let from = null, moved = false;
   grab.addEventListener('pointerdown', e => { if (!phoneSize.matches || (e.target.closest('button') && !e.target.closest('.handle'))) return; from = { y: e.clientY, h: panel.offsetHeight }; moved = false; grab.setPointerCapture(e.pointerId); });
-  grab.addEventListener('pointermove', e => { if (!from) return; const d = from.y - e.clientY; if (Math.abs(d) < 5 && !moved) return; moved = true; panel.classList.add('drag'); $('.shell').style.setProperty('--sheet', `${Math.max(70, Math.min(innerHeight * .92, from.h + d))}px`); });
+  grab.addEventListener('pointermove', e => { if (!from) return; const d = from.y - e.clientY; if (Math.abs(d) < 5 && !moved) return; moved = true; panel.classList.add('drag'); $('.shell').style.setProperty('--sheet', `${Math.max(30, Math.min(panel.parentElement.offsetHeight * .96, from.h + d))}px`); });
   const end = e => {
     if (!from) return; const d = from.y - e.clientY; from = null; panel.classList.remove('drag');
     if (!moved) return snap(level === 2 ? 0 : level + 1);
@@ -269,12 +286,13 @@ function makeSheet(grab, panel) {
 function drawPanel() {
   const box = $('.scroll'), top = box.scrollTop, had = document.activeElement?.dataset?.key;
   if (S.view === 'people') box.replaceChildren(...peopleView());
-  else if (S.view === 'person') { const dock = $('.dockslot .ribbon'); box.replaceChildren(h('.head'), h('.dockslot', {}, dock), h('.hist')); drawHead(); drawLog(); }
+  else if (S.view === 'person') { const dock = $('.dockslot .ribbon'); const drive = $('.drive', box); box.replaceChildren(h('.head'), h('.dockslot', {}, dock), h('.hist'), drive?.dataset.who == S.sel ? drive : driveBox()); drawHead(); drawLog(); }
   else if (S.view === 'places') { if (!draft) box.replaceChildren(...placesView()); }
+  else if (S.view === 'activity') activityView(box);
   else settingsView(box);
   box.scrollTop = top;
   if (had) $(`[data-key="${had}"]`)?.focus({ preventScroll: true });
-  document.querySelectorAll('.top nav button').forEach(b => b.setAttribute('aria-current', b.dataset.v === (S.view === 'person' ? 'people' : S.view)));
+  document.querySelectorAll('.tabsbar button').forEach(b => b.setAttribute('aria-current', b.dataset.v === (S.view === 'person' ? 'people' : S.view)));
 }
 
 /* ---- people list ---- */
@@ -293,7 +311,7 @@ function pingButton(p, label) {
   const b = h('button.ping' + (waiting ? '.busy' : ''), { disabled: !!waiting || !S.live, onclick: run(() => sendPing(p)) }, icon(x?.answered ? 'check' : 'bell'), S.live ? label || PING.of(p.id) : 'Offline');
   b.dataset.key = 'ping' + p.id; return b;
 }
-const canConnect = p => S.me.kind === 'web' && (S.me.admin || p.id === S.me.id);
+const canConnect = p => (S.me.kind === 'web' || S.me.admin) && (S.me.admin || p.id === S.me.id);
 function peopleView() {
   const alone = S.people.length < 2;
   const people = [...S.people].sort((a, b) => (a.id === S.me.id) - (b.id === S.me.id)); // me last: I know where I am
@@ -426,7 +444,7 @@ function drawTrail() {
     .bindTooltip(h('span', {}, `${s.name || 'Stop'}, ${span(segEnd(s) - s.start)}`)).on('click', () => scrubTo(s.start)).addTo(trail);
 }
 const segEnd = s => s.ongoing && !S.hist?.saved ? now() : s.end;
-const segTitle = s => s.kind === 'stay' ? s.name || 'Unnamed stop' : s.kind === 'trip' ? 'On the move' : 'No location received';
+const segTitle = s => s.kind === 'stay' ? s.name || s.address || 'Unnamed stop' : s.kind === 'trip' ? 'On the move' : 'No location received';
 function segDetail(s) {
   const t = span(segEnd(s) - s.start);
   if (s.kind === 'trip') return `${far(s.distance_m)} in ${t}${s.max_speed ? `, top speed ${speed(s.max_speed)}` : ''}`;
@@ -439,10 +457,60 @@ function drawLog() {
   const miles = segs.reduce((n, s) => n + (s.distance_m || 0), 0), stops = segs.filter(s => s.kind === 'stay').length;
   box.replaceChildren(h('.day', {}, h('h2', {}, day), segs.length > 0 && h('span.soft', {}, `${stops} ${stops === 1 ? 'stop' : 'stops'}, ${far(miles)}`)), segs.length ? h('ol.log', { style: { '--c': p.color } }, segs.map(s => {
     const li = h('li.' + s.kind, {}, h('button', { onclick: () => scrubTo(Math.max(s.start, S.hist.start)) }, h('time', {}, clock(s.start)), h('i', {}, s.kind === 'stay' && s.name && placeIcon(S.places.find(x => x.id === s.place_id)?.icon)), h('span', {}, h('strong', {}, segTitle(s)), h('span.soft', {}, segDetail(s)))));
+    if (s.kind === 'stay' && !s.name && !s.address && S.config.place_search !== false && S.live) li.append(h('button.findaddr', { onclick: run(() => findAddress(s)) }, 'Find address'));
     li.seg = s; return li;
   })) : h('p.soft', {}, `No locations from ${p.name} in this period.`),
     ...(S.hist.saved ? [h('p.soft', {}, `Saved on this phone ${dayClock(S.hist.saved)}.`)] : []));
   markLog();
+  if (S.config.auto_addresses && S.live && !S.finding) { const s = segs.find(s => s.kind === 'stay' && !s.name && !s.address && !s.tried); if (s) { s.tried = S.finding = true; findAddress(s).catch(() => {}).finally(() => { S.finding = false; if (S.view === 'person') drawLog(); }); } }
+}
+async function findAddress(s) { s.address = (await api('address', 'POST', { lat: s.lat, lon: s.lon })).address; if (S.view === 'person') drawLog(); }
+
+/* ---- driving ---- */
+function driveBox() {
+  const id = S.sel, body = h('.drivebody'), d = h('details.drive', { ontoggle: run(async () => {
+    if (!d.open || body.childElementCount) return;
+    body.replaceChildren(h('p.soft', {}, 'Working it out…'));
+    let r; try { r = await api(`people/${id}/driving?days=7`); } catch (e) { return body.replaceChildren(h('p.soft', {}, e.message)); }
+    const mins = s => s < 60 ? `${s} s` : `${Math.round(s / 60)} min`;
+    body.replaceChildren(...(r.trips.length ? [h('dl.facts', {}, ...[['Driven', far(r.distance_m)], ['Time', span(r.minutes * 6e4)], ['Top speed', speed(r.max_speed)], ['Hard brakes', r.brakes], ['Fast starts', r.accels], ['Screen in use', mins(r.phone_s)]].map(([a, b]) => h('', {}, h('dt', {}, a), h('dd', {}, b)))),
+      h('ul.trips', {}, r.trips.map(t => h('li', {}, h('button', { onclick: () => jump(t.start) }, h('strong', {}, `${dayClock(t.start)}`), h('span', {}, [t.from && `from ${t.from}`, t.to && `to ${t.to}`].filter(Boolean).join(' ') || 'Trip'), h('span.soft', {}, [far(t.distance_m), `top ${speed(t.max_speed)}`, t.brakes && `${t.brakes} hard ${t.brakes === 1 ? 'brake' : 'brakes'}`, t.phone_s && `screen ${mins(t.phone_s)}`].filter(Boolean).join(', ')))))),
+      h('p.soft', {}, 'The phone can’t tell who is driving, so passengers get reports too. Screen time includes navigation.')] : [h('p.soft', {}, 'No drives in the last 7 days.')]));
+  }) }, h('summary', {}, icon('car'), 'Driving, last 7 days'), body);
+  d.dataset.who = id; d.hidden = S.config.driving_reports === false; return d;
+}
+
+/* ---- activity ---- */
+const EVENTS = {
+  arrive: ['pin', e => `${e.name} arrived at ${e.place}`], leave: ['move', e => `${e.name} left ${e.place}`],
+  low_battery: ['alert', e => `${e.name}'s phone is at ${e.value}%`], quiet: ['alert', e => `No signal from ${e.name}'s phone since ${clock(+e.value)}`],
+  back: ['check', e => `${e.name}'s phone is reporting again`], location_off: ['alert', e => `Location was turned off on ${e.name}'s phone`],
+  sos: ['help', e => e.value === 'crash' ? `${e.name} may have crashed` : `${e.name} called for help`], sos_over: ['check', e => `${e.name}'s call for help was ended by ${e.value}`],
+};
+async function activityView(box) {
+  if (!S.feed) { box.replaceChildren(h('h1.pagetitle', {}, 'Activity'), h('p.soft', {}, 'Loading…')); try { S.feed = await api('activity'); } catch (e) { return box.replaceChildren(h('h1.pagetitle', {}, 'Activity'), h('p.soft', {}, e.message)); } S.more = S.feed.length >= 60; }
+  if (S.view === 'activity') drawFeed();
+}
+function drawFeed() {
+  const box = $('.scroll'), out = []; let day = '';
+  for (const e of S.feed) {
+    const d = new Date(e.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }), known = EVENTS[e.kind], p = who(e.user_id);
+    if (!known) continue;
+    if (d !== day) { day = d; out.push(h('h2.dayhead', {}, new Date(now()).toDateString() === new Date(e.ts).toDateString() ? 'Today' : d)); }
+    out.push(h('button.event' + (e.kind === 'sos' ? '.urgent' : ''), { onclick: () => p && go('person', p.id) }, p ? avatar(p) : icon(known[0]), h('span', {}, h('strong', {}, known[1](e)), h('span.fresh', {}, clock(e.ts))), h('i', {}, icon(known[0]))));
+  }
+  const top = box.scrollTop;
+  box.replaceChildren(h('h1.pagetitle', {}, 'Activity'), ...(out.length ? out : [h('.empty', {}, icon('list'), h('h2', {}, 'Nothing yet'), h('p.soft', {}, 'Arrivals, departures and phone alerts show up here.'))]),
+    S.more && h('button', { onclick: run(async () => { const m = await api(`activity?before=${S.feed.at(-1).ts}`); S.more = m.length >= 60; S.feed.push(...m); drawFeed(); }) }, 'Show older'));
+  box.scrollTop = top;
+}
+async function placeAlerts(place) {
+  const mine = await api('alerts'), others = S.people.filter(p => p.id !== S.me.id), has = (p, k) => !!mine.watches.find(w => w.place_id === place.id && w.target === p.id)?.[k], err = h('p.err');
+  open(h('.pair', {}, h('h1', {}, `Alerts for ${place.name}`), h('p.soft', {}, 'Get a notification on your phone. Everyone chooses their own.'), h('form', { onsubmit: async e => {
+    e.preventDefault(); const f = e.target;
+    try { await api(`places/${place.id}/alerts`, 'PUT', others.map(p => ({ target: p.id, arrive: f[`a${p.id}`].checked, leave: f[`l${p.id}`].checked }))); dlg.close(); toast('Alerts saved'); if (S.view === 'settings') drawPanel(); } catch (x) { err.textContent = x.message; }
+  } }, others.length ? h('.watch', {}, h('span'), h('b', {}, 'Arrives'), h('b', {}, 'Leaves'), ...others.flatMap(p => [h('span.row', {}, h('.dot.tiny', { style: { '--c': p.color } }, portrait(p)), p.name), ...[['a', 'arrive', 'arrives'], ['l', 'leave', 'leaves']].map(([n, k, t]) => h('input', { type: 'checkbox', name: n + p.id, checked: has(p, k), 'aria-label': `When ${p.name} ${t}` }))])) : h('p', {}, 'Add family first.'),
+    err, h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), others.length > 0 && h('button.primary', { type: 'submit' }, 'Save')))));
 }
 function markLog() { document.querySelectorAll('.log li').forEach(li => li.classList.toggle('now', S.scrub != null && li.seg === segAt(S.scrub))); }
 const segAt = ts => S.hist.segments.findLast(s => s.start <= ts && ts <= segEnd(s));
@@ -508,7 +576,7 @@ function placesView() {
   return [h('.title', {}, h('h1', {}, 'Places'), S.role !== 'friend' && h('button.primary', { onclick: () => { const c = visibleCenter(); startDraft({ name: '', lat: c.lat, lon: c.lng, radius: 100 }); } }, icon('plus'), 'Add a place')),
     S.places.length ? h('.people', {}, S.places.map(p => h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)),
       h('button.who', { onclick: () => look([p.lat, p.lon], 16), title: 'Show on the map' }, h('strong', {}, p.name), h('span.fresh', {}, `Within ${far(p.radius)}${p.friends && S.role !== 'friend' ? ', friends see the name' : ''}`), hereText(p)),
-      S.role !== 'friend' && (S.me.admin || p.owner === S.me.id) && h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit')))))
+      h('.row.tight', {}, h('button.round', { onclick: run(() => placeAlerts(p)), 'aria-label': `Alerts for ${p.name}` }, icon('bell')), S.role !== 'friend' && (S.me.admin || p.owner === S.me.id) && h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit'))))))
       : h('.empty', {}, placeIcon('home'), h('h2', {}, 'No places yet'), h('p.soft', {}, S.role === 'friend' ? 'Places the family shares with friends show up here.' : 'Add Home, School or Work so stops show by name, here and in Home Assistant.'))];
 }
 function hereText(p) { const n = S.people.filter(x => x.spot?.place_id === p.id).map(x => x.name); return n.length ? h('span.where', {}, `${n.join(', ')} here now`) : null; }
@@ -553,8 +621,8 @@ function startDraft(p) {
     h('form.sheetform', { onsubmit: async e => {
       e.preventDefault();
       try {
-        await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null, friends: e.target.friends.checked });
-        done(); toast('Place saved');
+        const made = await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null, friends: e.target.friends.checked });
+        const name = e.target.name.value.trim(); done(); toast('Place saved'); if (!p.id && S.people.length > 1) await placeAlerts({ id: made.id, name });
       } catch (x) { err.textContent = x.message; }
     } }, h('label', {}, 'Name', nameBox),
       icons, iconGrid, h('label', {}, h('.day', {}, 'Size', size), sizeBox = h('input', { type: 'range', min: 30, max: Math.max(1000, p.radius), step: 10, value: p.radius, oninput: e => { draft.radius = +e.target.value; size.textContent = far(draft.radius); drawDraft(); } })),
@@ -577,10 +645,11 @@ function ask(title, text, yes) {
   });
 }
 const codes = c => h('dl.codes', {}, h('dt', {}, 'Server'), h('dd', {}, h('code', {}, c.server)), h('dt', {}, 'Code'), h('dd', {}, h('code', {}, c.code)));
+const origin = () => native ? S.phone?.server || S.config.public_url : location.origin;
 async function dropPhone(u) { if (await ask(`Disconnect ${u.name}'s phone?`, 'It stops sharing until you connect it again. History is kept.', 'Disconnect')) { await api(`people/${u.id}/phone`, 'DELETE'); setTimeout(drawPanel, 300); } }
 async function dropPerson(u) { if (await ask(`Delete ${u.name}?`, 'Their whole location history is deleted too. This cannot be undone.', 'Delete person')) { await api('people/' + u.id, 'DELETE'); drawPanel(); } }
 async function connectPhone(p, invite = false) {
-  const c = await api(`people/${p.id}/pair-code`, 'POST', { origin: location.origin, invite });
+  const c = await api(`people/${p.id}/pair-code`, 'POST', { origin: origin(), invite });
   const local = /\/\/(localhost|127\.)/.test(c.server), home = /\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^./:]+(:|$))/.test(c.server);
   const lasts = c.minutes >= 1440 ? `${c.minutes / 1440} days` : `${c.minutes} minutes`;
   const link = h('input', { readOnly: true, value: c.link, 'aria-label': 'Invitation link', onclick: e => e.target.select() });
@@ -612,11 +681,12 @@ function personForm(u, users = [], friend = u?.role === 'friend') {
   const kind = v => { friend = v; sees.hidden = !v; childBox.hidden = v; adminBox.hidden = v; tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.v === 'friend') === v)); };
   const tabs = h('.tabs', { role: 'group', 'aria-label': 'Family or friend' }, [['family', 'Family'], ['friend', 'Friend']].map(([v, t]) => { const b = h('button.tab', { type: 'button', onclick: () => kind(v === 'friend') }, t); b.dataset.v = v; return b; }));
   open(h('.pair', {}, h('h1', {}, u ? `Edit ${u.name}` : friend ? 'Invite a friend' : 'Add a person'), h('form', { onsubmit: async e => {
-    e.preventDefault(); const f = e.target, b = { name: f.name.value, username: f.username.value || null, password: f.password.value || null, admin: !friend && f.admin.checked, role: friend ? 'friend' : 'family', child: !friend && f.child.checked };
+    e.preventDefault(); const f = e.target, b = { name: f.name.value, username: f.username.value || null, password: f.password.value || null, admin: !friend && f.admin.checked, number: f.number.value.trim(), role: friend ? 'friend' : 'family', child: !friend && f.child.checked };
     if (friend) b.sees = [...f.querySelectorAll('[name=sees]:checked')].map(x => +x.value);
     b.color = look.color; const fresh = look.avatar.startsWith('photo') && look.photo; if (!fresh) b.avatar = look.avatar;
     try { const r = await api('people' + (u ? '/' + u.id : ''), u ? 'PUT' : 'POST', b); if (fresh) await sendPhoto(u ? u.id : r.id, look); dlg.close(); drawPanel(); if (!u) await connectPhone({ id: r.id, name: b.name }, friend); } catch (x) { err.textContent = x.message; }
   } }, h('label', {}, 'Name', h('input', { name: 'name', required: true, maxLength: 40, value: u?.name || '', autocomplete: 'off' })),
+    h('label', {}, 'Mobile number', h('input', { name: 'number', type: 'tel', value: u?.number || '', maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'off' }), h('small', {}, 'Gets a text if someone calls for help and the server can’t be reached.')),
     u?.id !== S.me.id && tabs, childBox, sees, lookPicker(u || {}, look), login, adminBox, err,
     h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, u ? 'Save' : friend ? 'Create invitation' : 'Add person'))),
     u && (u.id !== S.me.id || who(u.id)?.paired) && h('.row.risky', {}, who(u.id)?.paired && h('button.danger', { onclick: run(() => dropPhone(u)) }, 'Disconnect phone'), u.id !== S.me.id && h('button.danger', { onclick: run(() => dropPerson(u)) }, 'Delete person'))));
@@ -636,45 +706,124 @@ const FIELDS = [
   ['min_stay_s', 'A stop lasts at least', 'seconds', 60, 3600],
   ['offline_after_s', 'Show "no signal" after', 'seconds', 60, 86400],
   ['retention_days', 'Keep history for', 'days', 1, 3650],
+  ['low_battery_pct', 'Low battery alert at', 'percent', 5, 50],
+  ['quiet_alert_min', 'Alert when a phone is silent for', 'minutes', 10, 1440],
+  ['backup_hour', 'Nightly backup at', 'hour, 0-23', 0, 23],
+  ['backup_keep', 'Keep this many backups', 'copies', 1, 365],
 ];
-async function settingsView(box) {
-  if (S.me.kind === 'app') return box.replaceChildren(h('p', {}, 'Open this server in a browser to change settings.'));
-  const adm = S.me.admin, [users, has, srv] = adm ? await Promise.all([api('people'), api('ha/connections'), api('server')]) : [[], []];
-  const mb = n => n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`;
-  if (S.view !== 'settings') return;
-  const c = S.config, me = who(S.me.id), note = h('p.soft'), cErr = h('p.err'), pErr = h('p.err');
-  const field = (label, help, control, unit) => h('label.field', {}, h('span', {}, label, help && h('small', {}, help)), h('span.ctl', {}, control, unit && h('em', {}, unit)));
-  box.replaceChildren(h('.settings', {},
-    h('section.group', {}, h('.title', {}, h('h1', {}, adm ? 'Family' : 'My phone'), adm && h('.row', {}, h('button', { onclick: () => personForm(null, users, true) }, icon('plus'), 'Invite a friend'), h('button.primary', { onclick: () => personForm(null, users) }, icon('plus'), 'Add family'))),
-      h('.people', {}, (adm ? users : [me]).map(u => { const p = who(u.id) || u; return h('.person', {}, avatar(p),
-        h('span.who', {}, h('strong', {}, u.name, !!u.admin && h('span.badge', {}, 'Admin'), !!u.child && h('span.badge', {}, 'Child'), u.role === 'friend' && h('span.badge.friend', {}, 'Friend')), h('span.fresh', {}, u.role === 'friend' ? `Sees ${u.sees.map(i => users.find(x => x.id === i)?.name).filter(Boolean).join(', ') || 'nobody'}. ${p.paired ? 'Phone connected' : 'No phone connected yet'}` : p.paired ? `${p.phone || 'Phone'} connected${p.app_version ? `, app ${appName(p.app_version)}` : ''}${srv?.app && p.app_version && appCode(p.app_version) < srv.app.code ? ', update waiting' : ''}` : 'No phone connected')),
-        h('.row', {}, h('button' + (p.paired ? '' : '.primary'), { onclick: run(() => connectPhone(p, u.role === 'friend' && !p.paired)) }, icon('phone'), p.paired ? 'Replace phone' : u.role === 'friend' ? 'Get link' : 'Connect phone'), adm && h('button.round', { onclick: () => personForm(u, users), 'aria-label': `Edit ${u.name}` }, icon('edit')))); }))),
-    adm && h('section.group', {}, h('h1', {}, 'Tracking'), h('form.fields', { onsubmit: async e => {
-      e.preventDefault(); const f = e.target, b = { units: f.units.value, emergency_number: f.emergency_number.value, auto_update: f.auto_update.checked };
+const TOGGLES = [
+  ['auto_update', 'Update the app on phones automatically', 'Phones install each new build from this server when the app is closed.'],
+  ['driving_reports', 'Driving reports', 'Trips, top speed, hard braking and screen use while driving.'],
+  ['auto_addresses', 'Look up stop addresses automatically', 'Sends the position of unnamed stops to the address service whenever someone opens a past day. When off, only stops where someone presses Find address are sent.'],
+];
+const bytes = n => n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`;
+const field = (label, help, control, unit) => h('label.field', {}, h('span', {}, label, help && h('small', {}, help)), h('span.ctl', {}, control, unit && h('em', {}, unit)));
+const toggle = (label, help, on, change) => h('label.check.field', {}, h('input', { type: 'checkbox', checked: on, onchange: async e => { const b = e.target; try { await change(b.checked); } catch (x) { b.checked = !b.checked; toast(x.message); } } }), h('span', {}, label, help && h('small', {}, help)));
+const line = (label, value, ...act) => h('.field.line', {}, h('span', {}, label, value != null && h('small', {}, value)), h('span.ctl', {}, act));
+const usesPhone = (path, body) => api('app/' + path, 'POST', body);
+
+/* Each section: name, icon, one line about it, who sees it, and what it shows. */
+const SECTIONS = {
+  phone: { title: 'This phone', icon: 'phone', about: 'Server address, permissions, updates', when: () => native, async view() {
+    const st = S.phone = await usesPhone('status'), err = h('p.err');
+    return [h('form', { onsubmit: async e => { e.preventDefault(); const b = $('button', e.target); b.disabled = true; err.className = 'soft'; err.textContent = 'Checking that address…';
+      try { const r = await usesPhone('server', { url: e.target.url.value }); e.target.url.value = r.server; err.className = 'good'; err.textContent = 'This phone now uses that address.'; } catch (x) { err.className = 'err'; err.textContent = x.message; } b.disabled = false; } },
+      h('label', {}, 'Server address', h('.searchbox', {}, h('input', { name: 'url', value: st.server, required: true, autocomplete: 'off', inputMode: 'url' }), h('button.primary.wide', { type: 'submit' }, 'Save')), h('small', {}, 'Saved only if it leads to the same server. You stay connected and keep everything.')), err),
+      line('Connection', st.text), line('Permissions', st.missing ? `${st.missing} still to allow` : 'Everything is allowed', h('button' + (st.missing ? '.ping' : ''), { onclick: run(() => usesPhone('permissions')) }, st.missing ? 'Finish setup' : 'Review')),
+      line('App version', st.version + (st.update ? '. An update installs after you close the app.' : ''), st.update && h('button', { onclick: run(() => usesPhone('update')) }, 'Update now')),
+      line('Saved maps', `${bytes(st.maps)} for use offline`, h('button', { onclick: run(async () => { if (await ask('Clear saved maps?', 'Map areas load again the next time you look at them.', 'Clear maps')) { await usesPhone('clear-maps'); drawPanel(); } }) }, 'Clear')),
+      line('Disconnect', 'Stops sharing from this phone', h('button.danger', { onclick: run(async () => { if (await ask('Disconnect this phone?', "It stops sharing your location, and you won't get pings or calls for help. You need a new code to connect again.", 'Disconnect')) await usesPhone('disconnect'); }) }, 'Disconnect'))];
+  } },
+  me: { title: 'Me', icon: 'smile', about: 'Icon and mobile number', when: () => true, async view() {
+    const p = who(S.me.id), mine = await api('alerts'), err = h('p.err');
+    return [line('My icon', null, h('.dot', { style: { '--c': p.color } }, portrait(p)), h('button', { onclick: lookForm }, 'Change')),
+      h('form.fields', { onsubmit: async e => { e.preventDefault(); try { await api('alerts', 'PUT', { number: e.target.number.value.trim() }); err.textContent = ''; toast('Number saved'); } catch (x) { err.textContent = x.message; } } },
+        field('My mobile number', 'Family phones text it if someone calls for help and the server can’t be reached.', h('input', { name: 'number', type: 'tel', value: mine.number, maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'tel' })), err, h('.savebar', {}, h('button', { type: 'submit' }, 'Save number')))];
+  } },
+  alerts: { title: 'Alerts', icon: 'bell', about: 'Arrivals, batteries, silent phones', when: () => true, async view() {
+    const mine = await api('alerts'), pref = k => v => api('alerts', 'PUT', { [k]: v });
+    return [toggle('Low battery', `When a phone drops to ${S.config.low_battery_pct ?? 15}%`, mine.prefs.battery, pref('battery')), toggle('Silent phones', `When a phone hasn't reported for ${span((S.config.quiet_alert_min ?? 60) * 6e4)}, or location is turned off on it`, mine.prefs.quiet, pref('quiet')),
+      native && line('Sounds', 'Choose the sound for pings and alerts', h('button', { onclick: run(() => usesPhone('sounds')) }, 'Open')),
+      h('h2', {}, 'Arrivals and departures'), h('p.soft', {}, 'Choose a place, then who to be told about.'),
+      h('.people', {}, S.places.map(p => { const n = mine.watches.filter(w => w.place_id === p.id).map(w => who(w.target)?.name).filter(Boolean); return h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)), h('span.who', {}, h('strong', {}, p.name), h('span.fresh', {}, n.length ? n.join(', ') : 'No alerts')), h('button', { onclick: run(() => placeAlerts(p)) }, 'Choose')); })),
+      !S.places.length && h('p.soft', {}, 'No places yet. Add one under Places.')];
+  } },
+  safety: { title: 'Safety', icon: 'shield', about: 'Texting for help, crash detection', when: () => native, async view() {
+    const st = S.phone = await usesPhone('status');
+    return [toggle('Text my family if a call for help can’t get through', st.contacts.length ? `If the server doesn't answer within 20 seconds, this phone texts ${st.contacts.join(', ')} with your position. Your carrier may charge for texts.` : 'Nobody has saved a mobile number yet. Each person adds theirs under Settings, Me.', st.sms, async v => { const r = await usesPhone('sms', { on: v }); if (v && !r.sms) throw new Error('Android didn’t allow texting. You can still send the text by hand from the help screen.'); }),
+      toggle('Crash detection (experimental)', 'While driving, watches for a hard impact followed by a stop. The phone then sounds an alarm for 30 seconds, and calls your family for help unless you say you’re OK.', st.crash, v => usesPhone('crash', { on: v })),
+      h('p.warn', {}, 'Crash detection can miss real crashes and react to a dropped phone. It never contacts emergency services. Don’t rely on it.'),
+      !st.motion && h('p.err', {}, 'This phone has no motion sensor, so crash detection can’t work on it.')];
+  } },
+  family: { title: 'Family and friends', icon: 'people', about: 'People, phones, invitations', admin: true, async view() {
+    const users = await api('people');
+    return [h('.row', {}, h('button.primary', { onclick: () => personForm(null, users) }, icon('plus'), 'Add family'), h('button', { onclick: () => personForm(null, users, true) }, icon('plus'), 'Invite a friend')),
+      h('.people', {}, users.map(u => { const p = who(u.id) || u, old = S.latest && p.app_version && appCode(p.app_version) < S.latest; return h('.person', {}, avatar(p),
+        h('span.who', {}, h('strong', {}, u.name, !!u.admin && h('span.badge', {}, 'Admin'), !!u.child && h('span.badge', {}, 'Child'), u.role === 'friend' && h('span.badge.friend', {}, 'Friend')),
+          h('span.fresh', {}, u.role === 'friend' ? `Sees ${u.sees.map(i => users.find(x => x.id === i)?.name).filter(Boolean).join(', ') || 'nobody'}. ${p.paired ? 'Phone connected' : 'No phone connected yet'}` : p.paired ? `${p.phone || 'Phone'} connected${p.app_version ? `, app ${appName(p.app_version)}` : ''}${old ? ', update waiting' : ''}` : 'No phone connected')),
+        h('.row', {}, h('button' + (p.paired ? '' : '.primary'), { onclick: run(() => connectPhone(p, u.role === 'friend' && !p.paired)) }, icon('phone'), p.paired ? 'Replace phone' : u.role === 'friend' ? 'Get link' : 'Connect phone'), h('button.round', { onclick: () => personForm(u, users), 'aria-label': `Edit ${u.name}` }, icon('edit')))); }))];
+  } },
+  tracking: { title: 'Tracking', icon: 'sliders', about: 'Update interval, stops, history, units', admin: true, view() {
+    const c = S.config, err = h('p.err');
+    return [h('form.fields', { onsubmit: async e => {
+      e.preventDefault(); const f = e.target, b = { units: f.units.value, emergency_number: f.emergency_number.value };
       for (const [k] of FIELDS) b[k] = +f[k].value;
-      try { await api('config', 'PUT', b); cErr.textContent = ''; toast('Settings saved and sent to every phone'); } catch (x) { cErr.textContent = x.message; }
+      for (const [k] of TOGGLES) b[k] = f[k].checked;
+      try { await api('config', 'PUT', b); err.textContent = ''; toast('Settings saved and sent to every phone'); } catch (x) { err.textContent = x.message; }
     } }, FIELDS.map(([k, l, unit, min, max, help]) => field(l, help, h('input', { type: 'number', name: k, min, max, required: true, value: c[k] }), unit)),
       field('Units', null, h('select', { name: 'units' }, h('option', { value: 'imperial', selected: c.units === 'imperial' }, 'Miles and feet'), h('option', { value: 'metric', selected: c.units === 'metric' }, 'Kilometers and meters'))),
       field('Emergency number', 'Offered as a call button after someone calls for help. Leave empty to hide it.', h('input', { name: 'emergency_number', value: c.emergency_number, pattern: '[0-9+*#]{0,15}', inputMode: 'tel' })),
-      h('label.check.field', {}, h('input', { type: 'checkbox', name: 'auto_update', checked: c.auto_update !== false }), h('span', {}, 'Update the app on phones automatically', h('small', {}, 'Phones install each new build from this server when the app is closed.'))),
-      cErr, h('.savebar', {}, h('button.primary', { type: 'submit' }, 'Save tracking settings')))),
-    adm && h('section.group', {}, h('.title', {}, h('h1', {}, 'Home Assistant'),
-      h('button', { onclick: run(async () => { const k = await api('ha/pair-code', 'POST', { origin: location.origin }); open(h('.pair', {}, h('h1', {}, 'Connect Home Assistant'), h('p', {}, 'In Home Assistant, open Settings, Devices & services, Add integration, choose Pring, and enter:'), codes(k), h('p.soft', {}, `The code works once, for ${k.minutes} minutes.`), h('.row', {}, h('button.primary', { onclick: () => { dlg.close(); drawPanel(); } }, 'Done')))); }) }, icon('plus'), 'Connect')),
-      has.length ? h('.people', {}, has.map(x => h('.person', {}, h('.dot.place', {}, placeIcon('home')), h('span.who', {}, h('strong', {}, x.label), h('span.fresh', {}, `Last used ${ago(x.last_used)}`)), h('button.danger', { onclick: run(async () => { if (await ask(`Disconnect ${x.label}?`, 'It stops getting locations and calls for help until you connect it again.', 'Disconnect')) { await api('ha/connections/' + x.id, 'DELETE'); drawPanel(); } }) }, 'Disconnect')))) : h('p.soft', {}, 'Not connected.')),
-    adm && h('section.group', {}, h('h1', {}, 'Server'),
-      h('form.fields', { onsubmit: async e => { e.preventDefault(); const b = $('button', e.target); b.disabled = true; note.className = 'soft'; note.textContent = 'Saving and testing…';
+      TOGGLES.map(([k, l, help]) => h('label.check.field', {}, h('input', { type: 'checkbox', name: k, checked: !!c[k] }), h('span', {}, l, h('small', {}, help)))),
+      err, h('.savebar', {}, h('button.primary', { type: 'submit' }, 'Save tracking settings')))];
+  } },
+  ha: { title: 'Home Assistant', icon: 'home', about: 'Connect or disconnect', admin: true, async view() {
+    const has = await api('ha/connections');
+    return [has.length ? h('.people', {}, has.map(x => h('.person', {}, h('.dot.place', {}, placeIcon('home')), h('span.who', {}, h('strong', {}, x.label), h('span.fresh', {}, `Last used ${ago(x.last_used)}`)), h('button.danger', { onclick: run(async () => { if (await ask(`Disconnect ${x.label}?`, 'It stops getting locations and calls for help until you connect it again.', 'Disconnect')) { await api('ha/connections/' + x.id, 'DELETE'); drawPanel(); } }) }, 'Disconnect')))) : h('p.soft', {}, 'Not connected.'),
+      h('button.primary', { onclick: run(async () => { const k = await api('ha/pair-code', 'POST', { origin: origin() }); open(h('.pair', {}, h('h1', {}, 'Connect Home Assistant'), h('p', {}, 'In Home Assistant, open Settings, Devices & services, Add integration, choose Pring, and enter:'), codes(k), h('p.soft', {}, `The code works once, for ${k.minutes} minutes.`), h('.row', {}, h('button.primary', { onclick: () => { dlg.close(); drawPanel(); } }, 'Done')))); }) }, icon('plus'), 'Connect Home Assistant')];
+  } },
+  server: { title: 'Server', icon: 'server', about: 'Public address, version, disk space', admin: true, async view() {
+    const srv = await api('server'), note = h('p.soft');
+    return [h('form.fields', { onsubmit: async e => { e.preventDefault(); const b = $('button', e.target); b.disabled = true; note.className = 'soft'; note.textContent = 'Saving and testing…';
         try { const r = await api('server/public-url', 'PUT', { url: e.target.url.value }); e.target.url.value = r.url || ''; note.className = r.ok ? 'good' : 'warn'; note.textContent = r.message; } catch (x) { note.className = 'err'; note.textContent = x.message; } b.disabled = false; } },
-        h('label', {}, 'Address for phones', h('.searchbox', {}, h('input', { name: 'url', value: srv.public_url || '', placeholder: 'https://pring.example.com', autocomplete: 'off', inputMode: 'url' }), h('button.primary.wide', { type: 'submit' }, 'Save and test')), h('small', {}, 'The address that works from anywhere. Phones already connected move to it by themselves.')), note),
+        h('label', {}, 'Address for all phones', h('.searchbox', {}, h('input', { name: 'url', value: srv.public_url || '', placeholder: 'https://pring.example.com', autocomplete: 'off', inputMode: 'url' }), h('button.primary.wide', { type: 'submit' }, 'Save and test')), h('small', {}, 'The address that works from anywhere. Phones already connected move to it by themselves.')), note),
       srv.untrusted_proxy && h('p.warn', {}, `Your proxy at ${srv.untrusted_proxy} isn't trusted yet, so sign-ins aren't marked secure. Add it to PRING_TRUSTED_PROXIES in .env and restart Pring.`),
-      h('dl.codes.status', {},
-      h('dt', {}, 'Version'), h('dd', {}, srv.version),
-      h('dt', {}, 'Android app'), h('dd', {}, srv.apk_built ? h('a', { href: '/download/pring.apk' }, 'Download') : 'Not built yet. Run: ./update.sh', srv.app && ` ${srv.app.name}`, srv.apk_built && `, built ${dayClock(srv.apk_built)}`),
-      h('dt', {}, 'Stored positions'), h('dd', {}, srv.positions.toLocaleString(), srv.oldest && ` since ${new Date(srv.oldest).toLocaleDateString()}`),
-      h('dt', {}, 'Disk space'), h('dd', {}, `${mb(srv.database_bytes)} of history, ${mb(srv.map_bytes)} of maps`))),
-    h('section.group', {}, h('.title', {}, h('h1', {}, 'My sign-in'), h('button', { onclick: run(async () => { await api('logout', 'POST'); location.reload(); }) }, icon('exit'), 'Sign out')),
-      h('form.fields', { onsubmit: async e => { e.preventDefault(); const f = e.target; try { await api('me/password', 'POST', { current: f.current.value, new: f.new.value }); f.reset(); pErr.textContent = ''; toast('Password changed. Other browsers were signed out.'); } catch (x) { pErr.textContent = x.message; } } },
-        h('input', { type: 'text', autocomplete: 'username', value: S.me.username || '', hidden: true }),
-        field('Current password', null, h('input', { type: 'password', name: 'current', required: true, autocomplete: 'current-password' })), field('New password', 'At least 10 characters.', h('input', { type: 'password', name: 'new', required: true, minLength: 10, autocomplete: 'new-password' })), pErr, h('.savebar', {}, h('button', { type: 'submit' }, 'Change password'))))));
+      h('dl.codes.status', {}, h('dt', {}, 'Version'), h('dd', {}, srv.version),
+        h('dt', {}, 'Android app'), h('dd', {}, srv.apk_built ? !native && h('a', { href: '/download/pring.apk' }, 'Download') : 'Not built yet. Run: ./update.sh', srv.app && ` ${srv.app.name}`, srv.apk_built && `, built ${dayClock(srv.apk_built)}`),
+        h('dt', {}, 'Stored positions'), h('dd', {}, srv.positions.toLocaleString(), srv.oldest && ` since ${new Date(srv.oldest).toLocaleDateString()}`),
+        h('dt', {}, 'Disk space'), h('dd', {}, `${bytes(srv.database_bytes)} of history, ${bytes(srv.map_bytes)} of maps`))];
+  } },
+  backups: { title: 'Backups', icon: 'disk', about: 'Nightly copies of everything', admin: true, async view() {
+    const l = await api('backups'), c = S.config;
+    return [h('p.soft', {}, `The database is copied every night at ${new Date(2020, 0, 1, c.backup_hour).toLocaleTimeString([], { hour: 'numeric' })}, and the last ${c.backup_keep} copies are kept.`),
+      h('button.primary', { onclick: run(async () => { toast('Backing up…'); await api('backups', 'POST'); toast('Backup finished'); drawPanel(); }) }, 'Back up now'),
+      l.length ? h('.people', {}, l.map(b => h('.person.plain', {}, h('span.who', {}, h('strong', {}, dayClock(b.made)), h('span.fresh', {}, `${b.name}, ${bytes(b.size)}`)), !native && h('a.btn', { href: `/api/backups/${b.name}`, download: b.name }, 'Download')))) : h('p.soft', {}, 'No backups yet.'),
+      h('p.soft', {}, 'To put one back, see Updating and backup in the README. Backups contain everyone’s history, so store them somewhere private. The signing folder is not included.')];
+  } },
+  signin: { title: 'My sign-in', icon: 'key', about: 'Password and signing out', when: () => S.me.kind === 'web', view() {
+    const err = h('p.err');
+    return [h('form.fields', { onsubmit: async e => { e.preventDefault(); const f = e.target; try { await api('me/password', 'POST', { current: f.current.value, new: f.new.value }); f.reset(); err.textContent = ''; toast('Password changed. Other browsers were signed out.'); } catch (x) { err.textContent = x.message; } } },
+      h('input', { type: 'text', autocomplete: 'username', value: S.me.username || '', hidden: true }),
+      field('Current password', null, h('input', { type: 'password', name: 'current', required: true, autocomplete: 'current-password' })), field('New password', 'At least 10 characters.', h('input', { type: 'password', name: 'new', required: true, minLength: 10, autocomplete: 'new-password' })), err, h('.savebar', {}, h('button', { type: 'submit' }, 'Change password'))),
+      h('button', { onclick: run(async () => { await api('logout', 'POST'); location.reload(); }) }, icon('exit'), 'Sign out')];
+  } },
+};
+const canSee = x => x.admin ? S.me.admin : x.when();
+function unlockForm() {
+  const err = h('p.err');
+  return h('form.unlock', { onsubmit: async e => { e.preventDefault(); try { await usesPhone('unlock', { password: e.target.password.value }); S.me.admin = true; drawPanel(); toast('Server settings are open for 30 minutes'); } catch (x) { err.textContent = x.message; } } },
+    h('h2', {}, 'Server settings'), h('p.soft', {}, 'Enter your Pring password to manage people, tracking, the server and backups from this phone.'),
+    h('.searchbox', {}, h('input', { type: 'password', name: 'password', required: true, autocomplete: 'current-password', 'aria-label': 'Password', placeholder: 'Password' }), h('button.primary.wide', { type: 'submit' }, icon('lock'), 'Unlock')), err);
+}
+async function settingsView(box) {
+  const wide = !phoneSize.matches, all = Object.entries(SECTIONS).filter(([, x]) => canSee(x));
+  if (S.section && !all.some(([k]) => k === S.section)) S.section = null;
+  const open = S.section || (wide ? all[0][0] : null);
+  const row = ([k, x]) => { const b = h('button.section', { onclick: () => go('settings', k) }, h('i', {}, icon(x.icon)), h('span', {}, h('strong', {}, x.title), h('span.fresh', {}, x.about)), icon('next')); b.setAttribute('aria-current', k === open); return b; };
+  const menu = h('.menu', {}, h('h1.pagetitle', {}, 'Settings'), all.filter(([, x]) => !x.admin).map(row), all.some(([, x]) => x.admin) && h('h2', {}, 'For everyone on this server'), all.filter(([, x]) => x.admin).map(row), native && S.mayAdmin && !S.me.admin && unlockForm());
+  if (!open) return box.replaceChildren(menu);
+  const x = SECTIONS[open], body = h('.sectionbody', {}, h('p.soft', {}, 'Loading…')), page = h('section.settings', {}, h('.ident', {}, !wide && h('button.round', { onclick: () => go('settings'), 'aria-label': 'Back to settings' }, icon('back')), h('h1', {}, x.title)), body);
+  box.replaceChildren(...(wide ? [h('.two', {}, menu, page)] : [page]));
+  try { const kids = await x.view(); if (S.view === 'settings' && body.isConnected) body.replaceChildren(...kids.flat().filter(Boolean)); } catch (e) { body.replaceChildren(h('p.err', {}, e.message)); }
 }
 
 /* ---- calls for help ---- */
@@ -695,6 +844,7 @@ function holdToConfirm(title, text, label) {
   });
 }
 async function callForHelp() {
+  if (native) return usesPhone('help'); // the phone's own version keeps trying, and can text
   if (S.sos.some(s => s.user_id === S.me.id)) return;
   if (!await holdToConfirm('Call for help?', "This sounds an alarm on everyone's phone and shows them where your phone is. It does not contact emergency services.", 'Hold to call for help')) return;
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -703,10 +853,18 @@ async function callForHelp() {
     catch (e) { toast(`Not sent yet. ${e.message} Trying again.`); if (n > 60) throw e; await new Promise(r => setTimeout(r, 3000)); }
   }
 }
+function drawHeader() {
+  const box = $('.header'); if (!box) return;
+  const st = S.phone, me = who(S.me.id), bad = st ? st.problem : !S.live;
+  const text = S.view === 'settings' && S.section ? 'Settings' : { person: who(S.sel)?.name, places: 'Places', activity: 'Activity', settings: 'Settings' }[S.view] || S.config.app_name;
+  const sub = st ? st.missing ? 'Finish setting up this phone' : st.text : S.live ? 'Live' : 'Offline';
+  box.replaceChildren(h('img', { src: '/static/icon.svg', alt: '' }), h('button.state' + (bad || st?.missing ? '.bad' : ''), { onclick: () => st?.missing ? run(() => usesPhone('permissions'))() : go('settings', native ? 'phone' : null) }, h('strong', {}, text), h('span', {}, sub)),
+    h('button.sosbtn', { onclick: run(callForHelp), 'aria-label': 'Call for help', title: 'Call for help' }, 'SOS'), me && h('button.round.meicon', { onclick: () => go('settings', 'me'), 'aria-label': 'Me' }, avatar(me)));
+}
 function drawAlerts() {
   const kids = S.sos.map(s => {
     const p = who(s.user_id), mine = s.user_id === S.me.id, went = s.people.filter(x => x.responding).map(x => x.name), got = s.people.filter(x => x.delivered).length;
-    return h('.sosbar', { role: 'alert' }, icon('alert'), h('.grow', {}, h('strong', {}, mine ? 'You called for help' : `${s.name} needs help`), h('span', {}, `Since ${clock(s.started)}${p?.fix ? `, ${whereText(p)}` : ''}. ${went.length ? `${went.join(', ')} responding.` : s.people.length ? `Reached ${got} of ${s.people.length} phones.` : 'No other phones are connected.'}`)),
+    return h('.sosbar', { role: 'alert' }, icon('alert'), h('.grow', {}, h('strong', {}, mine ? 'You called for help' : s.reason === 'crash' ? `${s.name} may have crashed` : `${s.name} needs help`), h('span', {}, `Since ${clock(s.started)}${p?.fix ? `, ${whereText(p)}` : ''}. ${went.length ? `${went.join(', ')} responding.` : s.people.length ? `Reached ${got} of ${s.people.length} phones.` : 'No other phones are connected.'}`)),
       h('.row', {}, p?.fix && h('button', { onclick: () => go('person', p.id) }, 'Show on map'),
         !mine && !s.people.some(x => x.user_id === S.me.id && x.responding) && h('button', { onclick: run(() => api(`sos/${s.id}/reply`, 'POST', { state: 'responding' })) }, "I'm responding"),
         (mine || S.me.admin) && h('button.ghosted', { onclick: run(async () => { if (await ask('End this call for help?', 'Every phone stops alerting.', 'End it')) await api(`sos/${s.id}/end`, 'POST'); }) }, 'End')));
@@ -715,7 +873,8 @@ function drawAlerts() {
   // Apps from before 1.2 show this page straight from the server and can't update themselves yet.
   if (S.me?.kind === 'app' && !native) kids.push(h('.offline', {}, icon('phone'), `One last update by hand: open ${S.config.public_url || location.origin}/download/pring.apk in this phone's browser and install it. After that the app updates itself.`));
   $('#alerts').replaceChildren(...kids);
-  if ($('.sosbtn')) $('.sosbtn').hidden = S.sos.some(s => s.user_id === S.me.id);
+  document.querySelectorAll('.sosbtn').forEach(b => b.hidden = !native && S.sos.some(s => s.user_id === S.me.id));
+  drawHeader();
   document.title = S.sos.length ? `HELP: ${S.sos.map(s => s.name).join(', ')}` : S.config.app_name || 'Pring';
 }
 
@@ -755,14 +914,18 @@ async function startMap() {
   S.config = st.config; S.skew = st.saved ? 0 : st.now - Date.now();
   const nav = (v, t, i) => { const b = h('button', { onclick: () => go(v) }, icon(i), h('span', {}, t)); b.dataset.v = v; return b; };
   const inApp = S.me.kind === 'app';
-  const top = h('.top', {}, h('button.handle', { 'aria-label': 'Resize the panel' }), h('.brand', {}, h('img', { src: '/static/icon.svg', alt: '' }), h('span', {}, S.config.app_name)),
-    h('nav', {}, nav('people', 'Family', 'people'), nav('places', 'Places', 'pin'), S.me.kind === 'web' && nav('settings', 'Settings', 'sliders')));
+  const bar = h('nav.tabsbar', { 'aria-label': 'Main' }, nav('people', 'Map', 'map'), nav('places', 'Places', 'pin'), nav('activity', 'Activity', 'list'), nav('settings', 'Settings', 'sliders'));
+  const top = h('.top', {}, h('button.handle', { 'aria-label': 'Resize the panel' }), h('.brand', {}, h('img', { src: '/static/icon.svg', alt: '' }), h('span', {}, S.config.app_name)));
   const panel = h('aside.panel', {}, top, h('.scroll'));
   document.body.classList.toggle('in-app', inApp);
-  app.replaceChildren(h('.shell.v-people', {}, h('main', { id: 'map' }), h('.tools', {}, h('button', { onclick: fitAll, 'aria-label': 'Show everyone', title: 'Show everyone' }, icon('fit')),
-    h('.zoom', {}, h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Zoom in' }, icon('plus')), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Zoom out' }, h('span.minus'))), !inApp && h('button.sosbtn', { onclick: run(callForHelp), 'aria-label': 'Call for help', title: 'Call for help' }, 'SOS')), panel));
+  app.replaceChildren(h('header.header'), h('.shell.v-people', {}, h('main', { id: 'map' }), h('.tools', {}, h('button', { onclick: fitAll, 'aria-label': 'Show everyone', title: 'Show everyone' }, icon('fit')),
+    h('.zoom', {}, h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Zoom in' }, icon('plus')), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Zoom out' }, h('span.minus'))), h('button.sosbtn', { onclick: run(callForHelp), 'aria-label': 'Call for help', title: 'Call for help' }, 'SOS')), panel));
+  const placeBar = () => phoneSize.matches ? app.append(bar) : top.append(bar);
+  placeBar(); phoneSize.addEventListener('change', () => { placeBar(); drawPanel(); });
+  if (native) usesPhone('status').then(st => { S.phone = st; drawHeader(); }).catch(() => {});
+  if (inApp && !native) bar.lastChild.remove(); // very old apps can't use settings here
   makeSheet(top, panel); snap(1);
-  makeMap($('#map')); receive({ type: 'state', ...st }); drawPanel(); connect();
+  makeMap($('#map')); receive({ type: 'state', ...st }); drawHeader(); drawPanel(); connect();
   if (location.pathname === '/manage' && S.me.kind === 'web') go('settings');
   setInterval(() => { if (S.view === 'people') drawPanel(); if (S.view === 'person') { drawHead(); if (S.scrub == null) describe(); } drawPins(); }, 10000);
 }

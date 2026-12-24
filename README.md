@@ -4,7 +4,7 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 
 ![The map with one person's last 24 hours](docs/map.png)
 
-![The map on a phone, and the icon picker](docs/phone.png)
+![The app: map, activity and settings](docs/phone.png)
 
 (Sample data.)
 
@@ -17,6 +17,10 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 - **Any moment:** drag the time bar, or pick a date and time, to see where someone was
 - **Ping:** a button on every family member's card. It rings a person's phone, fetches a fresh location, and shows when they answer
 - **Call for help:** a small SOS button, then one confirmation you hold for two seconds. In the app and in the browser. Sounds an alarm on every other phone, even on silent, until someone reacts
+- **Alerts:** know when someone arrives or leaves, when a phone is almost empty, and when one goes silent
+- **Texts for help:** if the server can't be reached, the phone can text your family instead
+- **Driving reports:** distance, top speed, hard brakes and fast starts, for each trip
+- **Crash detection (experimental):** off until you turn it on, on each phone
 - **15-second updates,** changed on the server and applied to phones within moments
 
 ## Install
@@ -58,11 +62,23 @@ Then open `/manage`, and under **Server** enter `https://pring.gigabytegrove.net
 PRING_TRUSTED_PROXIES=192.168.1.20    # the proxy's address as Pring sees it; ranges such as 172.16.0.0/12 work too
 ```
 
-Phones that were connected through a home address switch to the public one by themselves once they can reach it. You can also do it by hand in the app, under the status line, **Change server address**. In Home Assistant, use **Reconfigure** on the Pring integration. It has to work from inside your home network too.
+Phones that were connected through a home address switch to the public one by themselves once they can reach it. You can also do it by hand in the app, under **Settings, This phone, Server address**. The app saves the new address only if it leads to the same server. In Home Assistant, use **Reconfigure** on the Pring integration. It has to work from inside your home network too.
 
 ## Managing it
 
-Open `http://your-server:8420/manage` for people, phones, tracking, Home Assistant, server status and passwords. It is part of the same container; there is nothing else to install. Only admins who sign in with a password can change settings. Anyone can add a place, but only an admin or the person who added it can change or delete it.
+Open `http://your-server:8420/manage` for people, phones, tracking, Home Assistant, server status and passwords. It is part of the same container; there is nothing else to install. Only admins who sign in with a password can change settings. In the app, admins find the same settings under **Settings, Server settings**: your password opens them for 30 minutes. Anyone can add a place, but only an admin or the person who added it can change or delete it.
+
+## Alerts and driving
+
+**Arrivals and departures.** Under **Settings, Alerts**, or with the bell next to a place, choose who you want to hear about. Everyone chooses for themselves. An arrival is announced after about a minute and a departure after about three, so GPS drift doesn't set them off. **Activity** lists what happened.
+
+**Low battery and silent phones.** You're told when a phone drops to 15%, and when one hasn't reported for an hour or has location turned off. Change both limits under **Settings, Tracking**.
+
+**Texting for help.** Each person saves a mobile number under **Settings, Me**. Then turn on **Text my family** under **Settings, Safety** on each phone, and allow Android's request. If the server hasn't answered a call for help within 20 seconds, the phone texts the family with its last position. The text goes to everyone who saved a number and is allowed to see that person, including children and friends. Without the permission, the help screen has a button that opens your messaging app with the text filled in. Android may block the permission for apps from outside a store: open the app's page in Android settings, tap the three dots, and choose **Allow restricted settings**.
+
+**Driving reports** are on each person's page. Hard brakes and fast starts come from GPS speed, so they are estimates, and the app can't tell a driver from a passenger. Turn them off under **Settings, Tracking**.
+
+**Crash detection** watches for a hard impact followed by a stop while driving. The phone sounds an alarm for 30 seconds, then calls your family for help unless you say you're OK.
 
 ## Friends and children
 
@@ -105,7 +121,7 @@ Each person becomes a device:
 | Phone reporting | Off when the phone has gone quiet |
 | Ping | Button that rings their phone |
 
-Events: `pring_sos` (`person`, `active`, `latitude`, `longitude`), `pring_place_changed` (`person`, `from`, `to`), `pring_ping_answered` (`person`, `from`). The action `pring.location_at` returns where a person was at a given time.
+Events: `pring_sos` (`person`, `active`, `reason`, `latitude`, `longitude`; the reason is `help` or `crash`), `pring_alert` (`person`, `kind`: `low_battery`, `quiet`, `back` or `location_off`), `pring_place_changed` (`person`, `from`, `to`), `pring_ping_answered` (`person`, `from`). The action `pring.location_at` returns where a person was at a given time.
 
 ```yaml
 automation:
@@ -130,9 +146,10 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 ## Know the limits
 
 - A call for help alerts the other connected phones and Home Assistant. **It does not contact emergency services.** The screen offers a button to call them.
-- It needs your server and the phone's data connection. If either is down, the app says it has not been sent and keeps trying.
+- It needs your server and the phone's data connection. If either is down, the app says it has not been sent, keeps trying, and texts your family if you allowed that. A text needs mobile signal.
+- Crash detection can miss real crashes and react to a dropped phone. Don't rely on it.
 - Some phone makers, notably Samsung, Xiaomi and OnePlus, stop background apps despite Android's setting. If updates stop, look for the phone's own battery settings and exempt the app.
-- A connected phone can never change server settings, even an admin's phone. Use a browser.
+- A connected phone can't change server settings without an admin's password.
 
 ## Updating and backup
 
@@ -148,9 +165,21 @@ Android accepts an update only if it is signed with the same key, so keep `signi
 
 Google is bringing [developer verification](https://developer.android.com/developer-verification) to all certified Android phones from 2027. Installs and updates from outside a store may then need a one-time setting on each phone, or a free limited-distribution registration of the app.
 
-Back up `data/` (everything) and `signing/` (the app's signing key), with the server stopped. If you lose the key, phones must uninstall the app before they can install a new build.
+**Backups.** The server copies its database to `backups/` every night at 3 AM and keeps the last 14. Change the hour and the number under **Settings, Tracking**, or make one by hand under **Settings, Backups**. They are on the same disk until you copy them elsewhere: set `PRING_BACKUP_DIR` in `.env` to a folder on another disk or a network share, and `TZ` to your time zone. Backups contain everyone's history and are not encrypted.
 
-**Address search** uses OpenStreetMap's public Nominatim service by default. Your server sends the text you search for and the rough area of the map, never anyone's position or name. The service's [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows at most one search per second and forbids search-as-you-type and bulk lookups, so Pring searches only when you press Search, and remembers results for a day. To use your own Nominatim server or turn search off, set `PRING_GEOCODER_URL`.
+To put one back:
+
+```sh
+docker compose stop pring
+docker compose run --rm pring python -m app.backup restore pring-2026-12-23.db.gz
+docker compose up -d pring
+```
+
+Also keep a copy of `signing/` (the app's signing key), which is not in the backups. If you lose the key, phones must uninstall the app before they can install a new build.
+
+**Address search** uses OpenStreetMap's public Nominatim service by default. Your server sends the text you search for and the rough area of the map, never anyone's position or name. The service's [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows at most one search per second and forbids search-as-you-type and bulk lookups, so Pring searches only when you press Search, and remembers results for a day. To use your own Nominatim server or turn it off, set `PRING_GEOCODER_URL`.
+
+**Street addresses** for stops at unnamed places use the same service. Press **Find address** on a stop, and your server sends that one position. An admin can have every stop looked up automatically under **Settings, Tracking**. That is off by default, because it sends your family's stops to an outside service.
 
 Map images come from OpenStreetMap through your server, which caches them. For heavy use, point `PRING_TILE_URL` at another provider.
 

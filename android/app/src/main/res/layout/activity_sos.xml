@@ -7,6 +7,7 @@
 <TextView android:id="@+id/detail" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content"  android:textColor="#FFFFFF" android:gravity="center" android:textSize="20sp" android:layout_marginTop="8dp" android:accessibilityLiveRegion="polite" />
 <Space android:layout_width="1dp" android:layout_height="24dp" android:layout_weight="1" />
 <com.google.android.material.button.MaterialButton android:id="@+id/call" style="@style/Big.OnRed"  app:icon="@drawable/ic_call" android:minHeight="76dp" android:textSize="22sp" />
+<com.google.android.material.button.MaterialButton android:id="@+id/text" style="@style/Big.OnRed" android:text="@string/text_family" app:icon="@drawable/ic_go" />
 <com.google.android.material.button.MaterialButton android:id="@+id/safe" style="@style/Big.Quiet" android:text="@string/safe"  android:minHeight="66dp" android:textColor="#FFFFFF" android:textSize="20sp" android:layout_marginTop="10dp" />
 </LinearLayout>
 </ScrollView>

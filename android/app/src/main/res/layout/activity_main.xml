@@ -4,7 +4,7 @@
 <WebView android:id="@+id/web" android:layout_width="match_parent" android:layout_height="match_parent" />
 <TextView android:id="@+id/old" style="@style/Body" android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center" android:padding="24dp" android:text="@string/old_webview" android:visibility="gone" />
 </FrameLayout>
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@color/card" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="6dp">
+<LinearLayout android:id="@+id/bar" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@color/card" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="12dp" android:paddingVertical="6dp">
 <TextView android:id="@+id/status" style="@style/Body" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="52dp" android:gravity="center_vertical" android:paddingHorizontal="8dp" android:textSize="15sp" android:drawablePadding="8dp" android:background="?attr/selectableItemBackground" />
 <com.google.android.material.button.MaterialButton android:id="@+id/help" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minWidth="64dp" android:minHeight="48dp" android:text="@string/sos" android:textColor="@color/sos_text" android:textStyle="bold" app:strokeColor="@color/sos_text" />
 </LinearLayout>

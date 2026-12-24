@@ -42,8 +42,22 @@ class PringApi:
     async def state(self) -> dict[str, Any]:
         return await self.request("GET", "state")
 
-    async def ping(self, person: int) -> None:
-        await self.request("POST", f"people/{person}/ping")
+    async def ping(self, person: int, loud: bool = False, message: str = "") -> None:
+        await self.request("POST", f"people/{person}/ping", **({"json": {"loud": loud, "message": message}} if loud else {}))
+
+    async def message(self, person: int | None, text: str) -> None:
+        await self.request("POST", "messages", json={"to": person, "text": text})
+
+    async def day_off(self, person: int, until: str) -> None:
+        await self.request("PUT", f"people/{person}/off", json={"until": until})
+
+    async def picture(self, path: str) -> bytes | None:
+        """A map square or an icon. None when the server has no such picture."""
+        try:
+            async with self.session.get(f"{self.url}/{path}", headers=self._headers, timeout=aiohttp.ClientTimeout(total=20)) as r:
+                return await r.read() if r.status == 200 and r.content_type.startswith("image/") else None
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None
 
     async def at(self, person: int, ts: int) -> dict[str, Any]:
         return await self.request("GET", f"people/{person}/at", params={"ts": ts})

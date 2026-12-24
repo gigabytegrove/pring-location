@@ -1,4 +1,4 @@
-package app.pring
+package com.gigabytegrove.pring
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -34,8 +34,16 @@ class Mirror(c: Context) {
         state = s; dirty = true; flush()
         // Someone this person may no longer see leaves the phone completely, history and photo included.
         val ids = HashSet<String>().apply { s.optJSONArray("people")?.each { add(it.getInt("id").toString()) } }
-        dir.listFiles()?.forEach { f -> Regex("^(?:last-|day-|photo-people)(\\d+)").find(f.name)?.let { if (it.groupValues[1] !in ids) f.delete() } }
+        redraw(); dir.listFiles()?.forEach { f -> Regex("^(?:last-|day-|photo-people|face-)(\\d+)").find(f.name)?.let { if (it.groupValues[1] !in ids) f.delete() } }
     }
+
+    private var drawn = 0L
+    private fun redraw(soon: Boolean = true) {
+        val now = SystemClock.elapsedRealtime(); if (!soon && now - drawn < 20_000) return
+        drawn = now; Engine.handler.post { Widget.redraw(Engine.ctx) }
+    }
+    @Synchronized fun face(id: Int): ByteArray? = file("face-$id").takeIf { it.isFile }?.readBytes()
+    @Synchronized fun setFace(id: Int, png: ByteArray) { write(file("face-$id"), png); redraw() }
 
     /** Folds one live message into the copy. */
     @Synchronized fun apply(m: JSONObject) {
@@ -45,7 +53,7 @@ class Mirror(c: Context) {
             "sos" -> { val a = m.getJSONObject("sos"); s.put("sos", replace(s.getJSONArray("sos"), a, "id", keep = a.isNull("ended"))) }
             else -> return
         }
-        s.put("now", System.currentTimeMillis()); dirty = true
+        s.put("now", System.currentTimeMillis()); dirty = true; redraw(soon = false)
     }
     private fun replace(list: JSONArray, item: JSONObject, key: String, keep: Boolean = true): JSONArray {
         val out = JSONArray(); var done = false
@@ -140,6 +148,9 @@ class Bridge(private val store: Store, private val mirror: Mirror, private val q
                     if (s != null) out.put("data", s).put("saved", s.optLong("now", 1)) else out.put("data", get(path).also(mirror::setState))
                 }
                 method == "GET" && history.matches(path) -> history(path, out)
+                // The last ones stay readable without a connection.
+                method == "GET" && (path == "messages" || path == "activity") -> try { out.put("data", any(path).also { mirror.save(path, JSONObject().put("list", it)) }) }
+                    catch (e: IOException) { if (e is HttpError) throw e; out.put("data", mirror.load(path)?.first?.getJSONArray("list") ?: throw e) }
                 method == "GET" -> out.put("data", any(path))
                 else -> out.put("data", Net.send(store.server!!, token, method, path, q.optJSONObject("body")))
             }

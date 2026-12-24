@@ -11,15 +11,15 @@ val signing = Properties().apply {
 }
 
 android {
-    namespace = "app.pring"
+    namespace = "com.gigabytegrove.pring"
     compileSdk = 36
     defaultConfig {
-        applicationId = "app.pring"
+        applicationId = "com.gigabytegrove.pring"
         minSdk = 26
         targetSdk = 36
         // build-apk.sh passes the time of the build, so every new build counts as newer.
         versionCode = (providers.gradleProperty("pring.versionCode").orNull ?: "4").toInt()
-        versionName = "1.5.2"
+        versionName = "1.6.0"
         resValue("string", "app_name", providers.gradleProperty("pring.appName").get())
     }
     // The interface is the same one the server shows in a browser, packed into the app.

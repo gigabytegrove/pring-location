@@ -1,4 +1,4 @@
-package app.pring
+package com.gigabytegrove.pring
 
 import android.app.NotificationManager
 import android.content.Intent
@@ -9,7 +9,7 @@ import android.net.Uri
 import android.os.Looper
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
-import app.pring.databinding.DialogHelpBinding
+import com.gigabytegrove.pring.databinding.DialogHelpBinding
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -205,6 +205,62 @@ class PringTest {
         Engine.store.config = config(); Updater.offered(app1); Engine.store.updateSeen = 1000L
         Updater.offered(JSONObject(app1.toString()).put("code", 100)); assertEquals(1000L, Engine.store.updateSeen)
         Updater.offered(null); assertEquals("current", Updater.report().getString("state"))
+    }
+
+    private fun at(h: Int, m: Int) = java.util.Calendar.getInstance().apply { set(2026, 8, 14, h, m, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
+
+    @Test fun readsTheArrivalTimeFromNavigation() {
+        val now = at(20, 27)
+        fun r(vararg l: String) = Navigation.read(l.toList(), now)
+        assertEquals(Navigation.Reading(at(20, 41), 8368), r("14 min · 5.2 mi · 8:41 PM ETA", "Turn right", "500 ft"))
+        assertEquals(at(20, 41), r("500 ft", "Main St", "14 min \u2022 8,4 km \u2022 20:41")!!.eta)
+        assertEquals(at(20, 41), r("14\u00a0min · 5 mi · 8:41\u202fETA")!!.eta) // no am or pm: the time left decides
+        assertEquals(at(22, 32), r("2 hr 5 min · 130 mi · 10:32 PM ETA")!!.eta)
+        assertEquals(at(0, 40) + 86_400_000, r("4 h 13 min · 400 km · 00:40")!!.eta) // past midnight
+        assertEquals(now + 14 * 60_000, r("14 min (5.2 mi)")!!.eta)
+        assertNull(r("Turn right onto Main St", "500 ft")); assertNull(r("Sharing your location with Jen until 8:41 PM"))
+    }
+
+    @Test fun navigationSessions() {
+        Navigation.clear(); val maps = "com.google.android.apps.maps"; val line = listOf("14 min · 5.2 mi · 8:41 PM ETA"); val now = at(20, 27)
+        assertFalse(Navigation.shown("com.example.chat", line, true, now, 1000)); assertNull(Navigation.report(1000))
+        assertFalse("location sharing, not a drive", Navigation.shown(maps, listOf("Sharing your location"), false, now, 1000))
+        assertTrue(Navigation.shown(maps, line, true, now, 1000)); val since = Navigation.report(1000)!!.getLong("since")
+        Navigation.gone(maps, 5000); assertNotNull("rerouting", Navigation.report(20_000))
+        assertFalse(Navigation.shown(maps, line, true, now + 20_000, 21_000)); assertEquals(since, Navigation.report(21_000)!!.getLong("since"))
+        Navigation.gone(maps, 30_000); assertNull(Navigation.report(80_000))
+        assertTrue(Navigation.shown(maps, line, true, now + 90_000, 90_000)); Navigation.clear()
+    }
+
+    @Test fun loudPingRingsUntilAnswered() {
+        val audio = app.getSystemService(android.media.AudioManager::class.java); val alarm = android.media.AudioManager.STREAM_ALARM
+        audio.setStreamVolume(alarm, 1, 0)
+        Engine.onMessage("""{"type":"ping","ping":{"id":"p9","from_name":"Brad","created":1,"loud":1,"message":"Call me"}}"""); settle()
+        assertEquals("Call me", Ring.now!!.message); assertEquals(audio.getStreamMaxVolume(alarm), audio.getStreamVolume(alarm))
+        Robolectric.buildActivity(RingActivity::class.java).setup().get().let { a ->
+            val v = a.window.decorView; val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b)); java.io.File("build/screens").mkdirs()
+            java.io.File("build/screens/ring.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }; a.finish()
+        }
+        Engine.onMessage("""{"type":"ping_stop","id":"other"}"""); settle(); assertNotNull(Ring.now)
+        Ring.answer(); settle(); settle()
+        assertNull(Ring.now); assertEquals(1, audio.getStreamVolume(alarm))
+        assertTrue(seen.any { it.first == "/api/pings/p9" && it.second.optString("state") == "answered" })
+        Engine.onMessage("""{"type":"ping","ping":{"id":"p10","from_name":"Brad","created":1,"loud":1,"message":""}}"""); settle()
+        Engine.onMessage("""{"type":"ping_stop","id":"p10"}"""); settle(); assertNull(Ring.now)
+    }
+
+    @Test fun widgetShowsEveryone() {
+        val now = System.currentTimeMillis()
+        Engine.mirror.setState(JSONObject("""{"now":$now,"people":[{"id":2,"name":"Sam","color":"#1769C7","paired":true,"gps":"ok","last_seen":$now,"fix":{},"spot":{"kind":"place","name":"Home","since":${now - 3_600_000}}},
+            {"id":3,"name":"Dana","color":"#C2347A","paired":true,"gps":"ok","last_seen":$now,"fix":{},"spot":{"kind":"moving"},"trip":{"name":"Home","eta":${now + 900_000}}}],"places":[],"sos":[]}"""))
+        val w = shadowOf(android.appwidget.AppWidgetManager.getInstance(app)); val id = w.createWidget(Widget::class.java, R.layout.widget); settle(); Widget.redraw(app)
+        val v = w.getViewFor(id); val rows = v.findViewById<android.view.ViewGroup>(R.id.rows)
+        fun text(i: Int, r: Int) = rows.getChildAt(i).findViewById<android.widget.TextView>(r).text.toString()
+        assertTrue(Widget.used(app)); assertEquals("me last", "Dana", text(0, R.id.name)); assertTrue(text(0, R.id.where), text(0, R.id.where).startsWith("To Home, arrives"))
+        if (rows.childCount > 1) assertTrue(text(1, R.id.where).startsWith("Home since"))
+        v.measure(android.view.View.MeasureSpec.makeMeasureSpec(720, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(420, android.view.View.MeasureSpec.EXACTLY)); v.layout(0, 0, 720, 420)
+        val b = Bitmap.createBitmap(720, 420, Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b)); java.io.File("build/screens").mkdirs()
+        java.io.File("build/screens/widget.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     @Test fun serverAddressCanChange() {

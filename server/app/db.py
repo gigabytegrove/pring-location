@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS presence(
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS photos(
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, version TEXT NOT NULL, jpeg BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS faces(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, key TEXT NOT NULL, png BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS sees(
   viewer INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   target INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -51,6 +53,23 @@ CREATE TABLE IF NOT EXISTS watches(
 CREATE TABLE IF NOT EXISTS drive_events(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, ts INTEGER NOT NULL, kind TEXT NOT NULL,
   value REAL, PRIMARY KEY(user_id, ts, kind)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS routines(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  place_id INTEGER NOT NULL REFERENCES places(id) ON DELETE CASCADE, days TEXT NOT NULL, by_min INTEGER NOT NULL,
+  owner INTEGER REFERENCES users(id) ON DELETE SET NULL, checked TEXT NOT NULL DEFAULT '', missing TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS trips(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, started INTEGER NOT NULL,
+  name TEXT NOT NULL DEFAULT '', place_id INTEGER REFERENCES places(id) ON DELETE SET NULL, lat REAL, lon REAL,
+  eta INTEGER, eta_from TEXT, left_m INTEGER, app TEXT, nav_since INTEGER, seen INTEGER NOT NULL, ended INTEGER, how TEXT);
+CREATE INDEX IF NOT EXISTS trips_open ON trips(user_id, ended);
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, from_user INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  from_name TEXT NOT NULL, to_user INTEGER REFERENCES users(id) ON DELETE CASCADE, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS messages_ts ON messages(ts);
+CREATE TABLE IF NOT EXISTS message_receipts(
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, delivered INTEGER, read INTEGER, PRIMARY KEY(message_id, user_id));
+CREATE INDEX IF NOT EXISTS receipts_user ON message_receipts(user_id, read);
 CREATE TABLE IF NOT EXISTS addresses(cell TEXT PRIMARY KEY, address TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS places(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, radius REAL NOT NULL);
@@ -137,8 +156,11 @@ class DB:
         for table, name, kind in (("users", "prefs", "TEXT NOT NULL DEFAULT '{}'"), ("users", "number", "TEXT NOT NULL DEFAULT ''"),
                                   ("phones", "low", "INTEGER NOT NULL DEFAULT 0"), ("phones", "quiet", "INTEGER NOT NULL DEFAULT 0"),
                                   # An admin asked for an update (when, and when an older app was told), and what the phone says about it.
-                                  ("phones", "up_ask", "INTEGER"), ("phones", "up_told", "INTEGER"),
+                                  ("phones", "package", "TEXT"), ("phones", "up_ask", "INTEGER"), ("phones", "up_told", "INTEGER"),
                                   ("phones", "up_state", "TEXT"), ("phones", "up_note", "TEXT"), ("phones", "up_at", "INTEGER"),
+                                  ("pings", "loud", "INTEGER NOT NULL DEFAULT 0"), ("pings", "message", "TEXT NOT NULL DEFAULT ''"),
+                                  ("pings", "stopped", "INTEGER"), ("events", "note", "TEXT"),
+                                  ("users", "speed_limit", "REAL"), ("users", "off_until", "TEXT NOT NULL DEFAULT ''"),
                                   ("sos", "reason", "TEXT NOT NULL DEFAULT 'help'")):
             if name not in columns(table):
                 self.c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")

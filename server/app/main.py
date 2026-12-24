@@ -27,6 +27,7 @@ from .db import AVATARS, COLORS, DB, check_password, digest, guess_icon, hash_pa
 from .events import movement
 from .hub import Client, Hub
 from .settings import Config
+from .trips import ARRIVED_M, estimate, speeding
 from .tracking import Fix, Place, StayTracker, distance_m, locate, timeline
 
 log = logging.getLogger("pring")
@@ -49,6 +50,8 @@ def cleanup():
     db.run("DELETE FROM pings WHERE created < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM events WHERE ts < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM drive_events WHERE ts < ?", now - cfg.retention_days * DAY)
+    db.run("DELETE FROM messages WHERE ts < ?", now - cfg.retention_days * DAY)
+    db.run("DELETE FROM trips WHERE started < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM pair_codes WHERE expires < ?", now)
     db.run("DELETE FROM tokens WHERE expires < ?", now)
     old = time.time() - settings.TILE_CACHE_DAYS * 2 * 86400
@@ -68,8 +71,12 @@ async def janitor():
 
 
 def minute():
-    """Once a minute: phones that went silent, and the nightly backup."""
+    """Once a minute: people who didn't arrive, trips that went nowhere, phones that went silent, and the nightly backup."""
     cfg, now = db.config(), now_ms()
+    check_routines()
+    for t in db.all("SELECT * FROM trips WHERE ended IS NULL"):
+        if now > max(t["eta"] or 0, t["seen"]) + 2 * 3_600_000 or now - t["started"] > DAY:
+            end_trip(t, "forgotten")
     for p in db.all("""SELECT p.user_id, p.last_seen FROM phones p WHERE p.quiet=0 AND p.last_seen<?
                        AND EXISTS(SELECT 1 FROM tokens t WHERE t.user_id=p.user_id AND t.kind='device')""", now - cfg.quiet_alert_min * 60_000):
         db.run("UPDATE phones SET quiet=1 WHERE user_id=?", p["user_id"])
@@ -279,6 +286,12 @@ def need_visible(uid: int, who: Who):
         raise HTTPException(404, "No such person")
 
 
+def is_grown(uid: int | None) -> bool:
+    """Family, and not a child. None is Home Assistant, which an admin connected."""
+    r = db.one("SELECT role,child FROM users WHERE id=?", uid) if uid is not None else None
+    return uid is None or bool(r and r["role"] == "family" and not r["child"])
+
+
 def is_friend(uid: int | None) -> bool:
     r = db.one("SELECT role FROM users WHERE id=?", uid) if uid is not None else None
     return bool(r) and r["role"] == "friend"
@@ -299,9 +312,12 @@ def load_fixes(uid: int, start: int, end: int, max_acc: float) -> list[Fix]:
 
 def person_state(uid: int, cfg: Config | None = None, viewer: int | None = None) -> dict | None:
     cfg = cfg or db.config()
-    u = db.one("SELECT id,name,color,avatar,role,child FROM users WHERE id=?", uid)
+    u = db.one("SELECT id,name,color,avatar,role,child,off_until FROM users WHERE id=?", uid)
     if not u:
         return None
+    off = u.pop("off_until")
+    if off >= today() and is_grown(viewer):
+        u["off_until"] = off
     ph = db.one("SELECT * FROM phones WHERE user_id=?", uid) or {}
     cols = "SELECT ts,lat,lon,acc,alt,speed,bearing FROM points WHERE user_id=?"
     fix = db.one(cols + " ORDER BY ts DESC LIMIT 1", uid)
@@ -324,7 +340,7 @@ def person_state(uid: int, cfg: Config | None = None, viewer: int | None = None)
     paired = db.one("SELECT 1 FROM tokens WHERE kind='device' AND user_id=?", uid) is not None
     return u | {"fix": fix, "spot": spot, "paired": paired, "battery": ph.get("battery"),
                 "charging": bool(ph.get("charging")), "gps": ph.get("gps"), "last_seen": ph.get("last_seen"),
-                "phone": ph.get("model"), "app_version": ph.get("app_version")}
+                "phone": ph.get("model"), "app_version": ph.get("app_version"), "trip": trip_state(uid, viewer), "face": face_key(u) if db.one("SELECT 1 FROM faces WHERE user_id=? AND key=?", uid, face_key(u)) else None}
 
 
 def sos_state(row: dict, viewer: int | None = None) -> dict:
@@ -355,7 +371,16 @@ def full_state(viewer: int | None) -> dict:
             "role": "friend" if is_friend(viewer) else "family",
             "may_admin": bool((db.one("SELECT admin FROM users WHERE id=?", viewer) or {}).get("admin")),
             "people": [person_state(i, cfg, viewer) for i in sorted(seen)],
-            "places": [vars(p) for p in places_for(viewer)], "sos": active_sos(viewer)}
+            "places": [vars(p) for p in places_for(viewer)], "sos": active_sos(viewer), "unread": unread(viewer), "grown": is_grown(viewer)}
+
+
+OLD_PACKAGE = "app.pring"  # the app's name on phones before 1.6. To Android the new name is another app, so it can't update into it.
+
+
+def offer(uid: int) -> dict | None:
+    """The build this person's phone can update to by itself."""
+    app, ph = apk_info(), db.one("SELECT package FROM phones WHERE user_id=?", uid)
+    return app if app and app["package"] == ((ph and ph["package"]) or OLD_PACKAGE) else None
 
 
 def apk_info() -> dict | None:
@@ -363,7 +388,7 @@ def apk_info() -> dict | None:
     try:
         d = json.loads(settings.APK_PATH.with_suffix(".json").read_text())
         # Mid-build the two files can disagree for a moment; offer nothing until they match.
-        return {k: d[k] for k in ("code", "name", "sha256", "size")} if settings.APK_PATH.stat().st_size == d["size"] else None
+        return {k: d[k] for k in ("code", "name", "sha256", "size")} | {"package": d.get("package", OLD_PACKAGE)} if settings.APK_PATH.stat().st_size == d["size"] else None
     except (OSError, ValueError, KeyError):
         return None
 
@@ -381,9 +406,10 @@ def device(uid: int) -> dict | None:
         return None
     app, code = apk_info(), app_code(ph["app_version"])
     behind = bool(app and code < app["code"])
+    moved = bool(app and app["package"] != (ph["package"] or OLD_PACKAGE))
     return {"model": ph["model"], "version": (ph["app_version"] or "").split(" (")[0], "code": code, "last_seen": ph["last_seen"],
             "battery": ph["battery"], "charging": bool(ph["charging"]), "latest": app and app["name"], "latest_code": app and app["code"],
-            "behind": behind, "asked": ph["up_ask"] if behind else None, "reports": ph["up_state"] is not None,
+            "behind": behind, "moved": moved, "asked": ph["up_ask"] if behind else None, "reports": ph["up_state"] is not None,
             "state": ph["up_state"], "note": ph["up_note"], "state_at": ph["up_at"]}
 
 
@@ -394,16 +420,19 @@ def notice_text(e: dict, viewer: int | None) -> dict:
         place = None
     u = db.one("SELECT name FROM users WHERE id=?", e["user_id"])
     return {"id": e["id"], "ts": e["ts"], "user_id": e["user_id"], "name": u["name"] if u else "?", "kind": e["kind"],
-            "place": place and place["name"], "value": e["value"]}
+            "place": place and place["name"], "value": e["value"], "note": None if is_friend(viewer) and e["kind"] in ("trip", "trip_end") else e["note"]}
 
 
 PLACE_EVENTS = ("arrive", "leave")
-PREF_FOR = {"low_battery": "battery", "quiet": "quiet", "location_off": "quiet"}
+PREF_FOR = {"low_battery": "battery", "quiet": "quiet", "location_off": "quiet", "missing": "routines", "there": "routines",
+            "checkin": "checkins", "trip": "trips", "trip_end": "trips", "speed": "speed"}
+PREFS = tuple(dict.fromkeys(PREF_FOR.values()))
+GROWN_UPS = ("missing", "there", "speed")  # not shown to children or friends
 
 
-def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: str | None = None):
+def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: str | None = None, note: str | None = None):
     """Records something, shows it on open screens, and tells the phones of whoever asked to know."""
-    eid = db.run("INSERT INTO events(ts,user_id,kind,place_id,value) VALUES(?,?,?,?,?)", ts, uid, kind, place_id, value).lastrowid
+    eid = db.run("INSERT INTO events(ts,user_id,kind,place_id,value,note) VALUES(?,?,?,?,?,?)", ts, uid, kind, place_id, value, note).lastrowid
     e = db.one("SELECT * FROM events WHERE id=?", eid)
     for v in hub.viewers():
         if uid in visible(v) and (shown := may_know(e, v)):
@@ -416,6 +445,8 @@ def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: s
             wants = bool(w and w[kind])
         else:
             wants = kind in PREF_FOR and json.loads(u["prefs"]).get(PREF_FOR[kind], u["role"] == "family")
+            if wants and kind in ("trip_end", "there") and db.one("SELECT 1 FROM watches WHERE viewer=? AND target=? AND place_id=? AND arrive=1", u["id"], uid, place_id):
+                wants = False  # the arrival alert already says so
         if wants and uid in visible(u["id"]) and (shown := may_know(e, u["id"])):
             db.run("INSERT INTO notices(event_id,to_user) VALUES(?,?)", eid, u["id"])
             hub.send({"type": "notice", "notice": shown}, user_id=u["id"], kind="device")
@@ -423,6 +454,8 @@ def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: s
 
 def may_know(e: dict, viewer: int | None) -> dict | None:
     shown = notice_text(e, viewer)
+    if e["kind"] in GROWN_UPS and not (is_grown(viewer) or (e["kind"] == "speed" and e["user_id"] == viewer)):
+        return None
     return None if e["kind"] in PLACE_EVENTS and not shown["place"] else shown
 
 
@@ -436,13 +469,15 @@ def phone_sync(uid: int) -> dict:
     """Everything a phone must know. Sent on every upload too, so a dropped socket loses nothing."""
     waiting = db.all("""SELECT e.* FROM notices n JOIN events e ON e.id=n.event_id WHERE n.to_user=? AND n.delivered IS NULL
                         AND e.ts>? ORDER BY e.ts LIMIT 20""", uid, now_ms() - 2 * 3_600_000)
-    cfg, app = public_config(db.config()), apk_info()
+    cfg, app = public_config(db.config()), offer(uid)
     ph = db.one("SELECT up_ask,app_version FROM phones WHERE user_id=?", uid)
     if app and ph and ph["up_ask"] and app_code(ph["app_version"]) < app["code"]:
         app["force"], cfg["auto_update"] = ph["up_ask"], True
     return {"config": cfg, "sos": active_sos(uid), "app": app,
             "notices": [n for e in waiting if (n := may_know(e, uid))], "contacts": help_contacts(uid),
-            "pings": db.all("SELECT id,from_name,created FROM pings WHERE to_user=? AND delivered IS NULL AND created>?",
+            "messages": db.all("""SELECT m.id,m.ts,m.from_user,m.from_name,m.to_user,m.text FROM message_receipts r JOIN messages m ON m.id=r.message_id
+                                  WHERE r.user_id=? AND r.delivered IS NULL AND m.ts>? ORDER BY m.id LIMIT 20""", uid, now_ms() - DAY),
+            "pings": db.all("SELECT id,from_name,created,loud,message FROM pings WHERE to_user=? AND delivered IS NULL AND created>?",
                             uid, now_ms() - PING_TTL_MS)}
 
 
@@ -500,7 +535,7 @@ def left_at(closed, cfg: Config, prev):
 
 def save_presence(uid, tracker: StayTracker, left, last_ts, known: dict):
     db.run("INSERT OR REPLACE INTO presence VALUES(?,?)", uid,
-           json.dumps(tracker.dump() | {"left_at": left, "last_ts": last_ts} | {k: known[k] for k in ("at", "at_end") if k in known}))
+           json.dumps(tracker.dump() | {"left_at": left, "last_ts": last_ts} | {k: known[k] for k in ("at", "at_end", "fast") if k in known}))
 
 
 # ---------------------------------------------------------------- setup, login, pairing
@@ -695,6 +730,7 @@ class Pair(BaseModel):
     kind: str = Field(pattern="^(device|ha)$")
     label: str = Field("", max_length=80)
     app_version: str = Field("", max_length=20)
+    package: str = Field("", max_length=100)
 
 
 @app.post("/api/pair")
@@ -712,8 +748,8 @@ def pair(b: Pair, request: Request):
         for t in db.all("SELECT hash FROM tokens WHERE user_id=? AND kind IN ('device','app')", c["user_id"]):
             revoke(t["hash"])
         token = db.new_token("device", c["user_id"], b.label)
-        db.run("INSERT INTO phones(user_id,model,app_version) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
-               "model=excluded.model, app_version=excluded.app_version, gps=NULL, up_ask=NULL, up_state=NULL, up_note=NULL", c["user_id"], b.label, b.app_version)
+        db.run("INSERT INTO phones(user_id,model,app_version,package) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+               "model=excluded.model, app_version=excluded.app_version, package=excluded.package, gps=NULL, up_ask=NULL, up_state=NULL, up_note=NULL", c["user_id"], b.label, b.app_version, b.package)
         u = db.one("SELECT name FROM users WHERE id=?", c["user_id"])
     push_person(c["user_id"])
     return {"token": token, "user_id": c["user_id"], "person": u["name"], "name": settings.APP_NAME} | phone_sync(c["user_id"])
@@ -763,7 +799,17 @@ class UpdateReport(BaseModel):
     note: str = Field("", max_length=300)
 
 
+class Navigation(BaseModel):
+    app: str = Field("", max_length=40)
+    since: int                                  # when this phone saw the navigation start
+    eta: int | None = None
+    left_m: int | None = Field(None, ge=0, le=50_000_000)
+    to: str = Field("", max_length=80)
+
+
 class Upload(BaseModel):
+    package: str = Field("", max_length=100)
+    nav: Navigation | None = None  # what Google Maps or another app is showing right now
     update: UpdateReport | None = None  # what the app is doing about a newer build; missing before 1.5.1
     drive: list[DriveEvent] = Field([], max_length=200)
     points: list[dict] = Field(max_length=500)  # checked one by one: a bad reading must not cost the good ones
@@ -783,7 +829,7 @@ def upload(b: Upload, who: Who = Depends(phone)):
     if len(good) < len(b.points):
         log.warning("Skipped %d unusable positions from %s", len(b.points) - len(good), who.name)
     pts = sorted((p for p in good if now - cfg.retention_days * DAY < p.ts < now + 120_000), key=lambda p: p.ts)
-    news = []
+    news, fast, limit = [], [], db.one("SELECT speed_limit FROM users WHERE id=?", uid)["speed_limit"]
     before = db.one("SELECT low,quiet,gps FROM phones WHERE user_id=?", uid) or {"low": 0, "quiet": 0, "gps": None}
     with db.tx():
         for p in pts:
@@ -799,15 +845,17 @@ def upload(b: Upload, who: Who = Depends(phone)):
                 f = Fix(p.ts, p.lat, p.lon, p.acc or 0, p.speed)
                 left = left_at(t.feed(f), cfg, left)
                 news += movement(st, t, f, by_id)
+                if (v := speeding(st, f, limit)) is not None:
+                    fast.append((v, f.ts))
             save_presence(uid, t, left, fresh[-1].ts, st)
         if cfg.driving_reports:
             for d in b.drive:
                 if now - cfg.retention_days * DAY < d.ts < now + 120_000:
                     db.run("INSERT OR IGNORE INTO drive_events VALUES(?,?,?,?)", uid, d.ts, d.kind, d.value)
-        db.run("""INSERT INTO phones(user_id,battery,charging,gps,last_seen,app_version) VALUES(?,?,?,?,?,?)
+        db.run("""INSERT INTO phones(user_id,battery,charging,gps,last_seen,app_version,package) VALUES(?,?,?,?,?,?,?)
                   ON CONFLICT(user_id) DO UPDATE SET battery=excluded.battery, charging=excluded.charging,
-                  gps=excluded.gps, last_seen=excluded.last_seen, app_version=excluded.app_version""",
-               uid, b.battery, b.charging, b.gps, now, b.app_version)
+                  gps=excluded.gps, last_seen=excluded.last_seen, app_version=excluded.app_version, package=excluded.package""",
+               uid, b.battery, b.charging, b.gps, now, b.app_version, b.package)
         low = before["low"]
         if b.battery is not None:
             if b.charging or b.battery >= cfg.low_battery_pct + 10:
@@ -821,6 +869,11 @@ def upload(b: Upload, who: Who = Depends(phone)):
             db.run("UPDATE phones SET up_ask=NULL WHERE user_id=? AND up_ask IS NOT NULL", uid)
     for kind, place, ts in news:
         happened(uid, kind, ts, place)
+        if kind == "arrive":
+            turned_up(uid, place, ts)
+    for v, ts in fast:
+        happened(uid, "speed", ts, value=f"{v:.1f}")
+    update_trip(uid, b.nav, news)
     if low and not before["low"]:
         happened(uid, "low_battery", now, value=str(b.battery))
     if before["quiet"]:
@@ -903,12 +956,13 @@ class PersonIn(BaseModel):
     role: str | None = Field(None, pattern="^(family|friend)$")  # left out = no change
     child: bool | None = None
     number: str | None = PhoneNumber
+    speed_limit: float | None = Field(None, ge=0, le=100)  # m/s; 0 turns it off, left out = no change
     sees: list[int] | None = Field(None, max_length=500)  # for a friend: exactly who they may see
 
 
 @app.get("/api/people")
 def people(who: Who = Depends(admin)):
-    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
+    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,speed_limit,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
     return [r | {"sees": sorted(visible(r["id"]) - {r["id"]}), "device": device(r["id"])} for r in rows]
 
 
@@ -920,6 +974,8 @@ def set_circle(uid: int, b: PersonIn, was: dict):
     db.run("UPDATE users SET role=?, child=? WHERE id=?", role, child, uid)
     if b.number is not None:
         db.run("UPDATE users SET number=? WHERE id=?", b.number.strip(), uid)
+    if b.speed_limit is not None:
+        db.run("UPDATE users SET speed_limit=? WHERE id=?", b.speed_limit or None, uid)
     if role == "family":
         db.run("DELETE FROM sees WHERE viewer=?", uid)
     if child and not was["child"]:  # hidden from every friend from this moment, whatever was allowed before
@@ -1002,6 +1058,8 @@ def force_update(uid: int, who: Who = Depends(admin)):
     d = phone_details(uid, who)
     if not d["latest"]:
         raise HTTPException(409, "The app hasn't been built on this server yet. Run ./update.sh there first.")
+    if d["moved"]:
+        raise HTTPException(409, "This phone still has the old Pring app, which can't update into the new one. Install the new one once, with Connect phone.")
     if not d["behind"]:
         raise HTTPException(409, f"This phone already has the newest version, {d['latest']}.")
     db.run("UPDATE phones SET up_ask=? WHERE user_id=?", now_ms(), uid)
@@ -1257,19 +1315,48 @@ def push_ping(pid: str):
         hub.show(v, {"type": "ping_update", "ping": p})
 
 
+class PingIn(BaseModel):
+    loud: bool = False                       # rings at full alarm volume, even on silent
+    message: str = Field("", max_length=140)
+
+
+def understands(uid: int, *version: int) -> bool:
+    """Is this person's app at least this version?"""
+    have = re.match(r"(\d+)\.(\d+)", (db.one("SELECT app_version FROM phones WHERE user_id=?", uid) or {}).get("app_version") or "")
+    return bool(have) and tuple(map(int, have.groups())) >= version
+
+
 @app.post("/api/people/{uid}/ping")
-def ping(uid: int, who: Who = Depends(signed_in)):
+def ping(uid: int, b: PingIn | None = None, who: Who = Depends(signed_in)):
+    b = b or PingIn()
     need_visible(uid, who)
-    if uid == who.user_id:
+    if uid == who.user_id and not (b.loud and who.kind == "web"):  # finding your own phone, from a browser
         raise HTTPException(400, "That's you")
+    if b.loud and who.friend:
+        raise HTTPException(403, "Only family can ring a phone that is on silent")
     if not db.one("SELECT 1 FROM tokens WHERE user_id=? AND kind='device'", uid):
         raise HTTPException(409, "They have no phone connected")
+    if b.loud and not understands(uid, 1, 6):
+        raise HTTPException(409, "Their app is too old to ring on silent. Update it first, under Settings, Family and friends.")
     throttle(f"ping:{who.token}:{uid}", limit=10, window=60)
     pid, now = secrets.token_hex(8), now_ms()
-    db.run("INSERT INTO pings VALUES(?,?,?,?,?,NULL,NULL)", pid, uid, who.user_id, who.name, now)
-    hub.send({"type": "ping", "ping": {"id": pid, "from_name": who.name, "created": now}}, user_id=uid, kind="device")
+    text = b.message.strip()
+    db.run("INSERT INTO pings(id,to_user,from_user,from_name,created,loud,message) VALUES(?,?,?,?,?,?,?)", pid, uid, who.user_id, who.name, now, b.loud, text)
+    hub.send({"type": "ping", "ping": {"id": pid, "from_name": who.name, "created": now, "loud": int(b.loud), "message": text}}, user_id=uid, kind="device")
     push_ping(pid)
     return {"id": pid}
+
+
+@app.post("/api/pings/{pid}/stop")
+def stop_ping(pid: str, who: Who = Depends(signed_in)):
+    """Stops a phone that is ringing, for example once it has been found."""
+    p = db.one("SELECT * FROM pings WHERE id=?", pid)
+    if not p or who.user_id not in (p["from_user"], p["to_user"]):
+        raise HTTPException(404, "No such ping")
+    db.run("UPDATE pings SET stopped=?, delivered=COALESCE(delivered,?) WHERE id=?", now_ms(), now_ms(), pid)
+    hub.send({"type": "ping_stop", "id": pid}, user_id=p["to_user"], kind="device")
+    push_ping(pid)
+    return {"ok": True}
 
 
 class PingReply(BaseModel):
@@ -1377,9 +1464,9 @@ async def ws(sock: WebSocket):
             await sock.send_json(first)
         while (msg := await c.queue.get()) is not None:
             # Phones only need commands; positions would just wake their radio.
-            if view and msg["type"] in ("ping", "notice", "update"):
+            if view and msg["type"] in ("ping", "ping_stop", "notice", "update"):
                 continue  # the phone's command socket handles ringing
-            if not view and msg["type"] not in ("ping", "sos", "state", "notice", "update"):
+            if not view and msg["type"] not in ("ping", "ping_stop", "sos", "state", "notice", "update", "message"):
                 continue
             if not view and msg["type"] in ("state", "update"):
                 for m in await asyncio.to_thread(phone_messages, who.user_id):
@@ -1401,6 +1488,337 @@ async def ws(sock: WebSocket):
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+# ---------------------------------------------------------------- expected arrivals
+
+def today() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def day_start() -> int:
+    t = time.localtime()
+    return int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1)) * 1000)
+
+
+def been_there(uid: int, place_id: int) -> bool:
+    """At this place now, or at some point today."""
+    r = db.one("SELECT state FROM presence WHERE user_id=?", uid)
+    st = json.loads(r["state"]) if r else {}
+    return place_id in (st.get("at"), (st.get("spot") or {}).get("place_id")) or bool(
+        db.one("SELECT 1 FROM events WHERE user_id=? AND place_id=? AND kind IN ('arrive','leave') AND ts>=?", uid, place_id, day_start()))
+
+
+def check_routines():
+    t, day = time.localtime(), today()
+    minute_now = t.tm_hour * 60 + t.tm_min
+    for r in db.all("""SELECT r.*, u.off_until FROM routines r JOIN users u ON u.id=r.user_id
+                       WHERE r.checked<>? AND r.by_min<=? AND r.by_min>?""", day, minute_now, minute_now - 120):
+        if str(t.tm_wday) not in r["days"]:
+            continue
+        db.run("UPDATE routines SET checked=? WHERE id=?", day, r["id"])
+        if r["off_until"] >= day or been_there(r["user_id"], r["place_id"]):
+            continue
+        db.run("UPDATE routines SET missing=? WHERE id=?", day, r["id"])
+        happened(r["user_id"], "missing", now_ms(), r["place_id"], value=str(day_start() + r["by_min"] * 60_000))
+
+
+def turned_up(uid: int, place_id: int, ts: int):
+    """They were missing, and now they are there."""
+    if db.run("UPDATE routines SET missing='' WHERE user_id=? AND place_id=? AND missing=?", uid, place_id, today()).rowcount:
+        happened(uid, "there", ts, place_id)
+
+
+def grown(who: Who = Depends(signed_in)) -> Who:
+    if not is_grown(who.user_id):
+        raise HTTPException(403, "Only adults in the family can do this")
+    return who
+
+
+class RoutineIn(BaseModel):
+    user_id: int
+    place_id: int
+    days: list[int] = Field(min_length=1, max_length=7)  # 0 is Monday
+    by_min: int = Field(ge=0, le=1439)                   # minutes after midnight, in the server's time zone
+
+
+@app.get("/api/routines")
+def routines(who: Who = Depends(grown)):
+    day = today()
+    return [{"id": r["id"], "user_id": r["user_id"], "place_id": r["place_id"], "days": [int(d) for d in r["days"]], "by_min": r["by_min"],
+             "mine": who.admin or r["owner"] == who.user_id, "missing": r["missing"] == day}
+            for r in db.all("SELECT * FROM routines ORDER BY user_id, by_min")]
+
+
+def routine_row(b: RoutineIn, who: Who):
+    need_visible(b.user_id, who)
+    if not db.one("SELECT 1 FROM places WHERE id=?", b.place_id):
+        raise HTTPException(404, "No such place")
+    if any(d not in range(7) for d in b.days):
+        raise HTTPException(400, "Choose the days of the week")
+    # Set after today's time: it starts tomorrow, not with an alarm.
+    t = time.localtime()
+    return b.user_id, b.place_id, "".join(map(str, sorted(set(b.days)))), b.by_min, today() if t.tm_hour * 60 + t.tm_min >= b.by_min else ""
+
+
+@app.post("/api/routines")
+def add_routine(b: RoutineIn, who: Who = Depends(grown)):
+    return {"id": db.run("INSERT INTO routines(user_id,place_id,days,by_min,checked,owner) VALUES(?,?,?,?,?,?)", *routine_row(b, who), who.user_id).lastrowid}
+
+
+def need_routine(rid: int, who: Who):
+    r = db.one("SELECT owner FROM routines WHERE id=?", rid)
+    if not r:
+        raise HTTPException(404, "It was already deleted")
+    if not who.admin and r["owner"] != who.user_id:
+        raise HTTPException(403, "Only an admin or the person who made this can change it")
+
+
+@app.put("/api/routines/{rid}")
+def edit_routine(rid: int, b: RoutineIn, who: Who = Depends(grown)):
+    need_routine(rid, who)
+    db.run("UPDATE routines SET user_id=?,place_id=?,days=?,by_min=?,checked=?,missing='' WHERE id=?", *routine_row(b, who), rid)
+    return {"ok": True}
+
+
+@app.delete("/api/routines/{rid}")
+def delete_routine(rid: int, who: Who = Depends(grown)):
+    need_routine(rid, who)
+    db.run("DELETE FROM routines WHERE id=?", rid)
+    return {"ok": True}
+
+
+def face_key(u: dict) -> str:
+    return digest(f"{u['avatar']}|{u['color']}|{u['name']}")[:12]
+
+
+class Face(BaseModel):
+    png: str = Field(max_length=300_000)
+
+
+@app.put("/api/people/{uid}/face")
+def save_face(uid: int, b: Face, who: Who = Depends(person)):
+    """The icon as a picture, drawn by a page or phone, for places that can't draw it themselves, such as Home Assistant."""
+    if uid != who.user_id and not who.admin:
+        raise HTTPException(403, "You can only change your own icon")
+    need_person(uid)
+    try:
+        png = base64.b64decode(b.png, validate=True)
+    except ValueError:
+        png = b""
+    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(400, "That isn't a PNG picture")
+    db.run("INSERT OR REPLACE INTO faces VALUES(?,?,?)", uid, face_key(db.one("SELECT avatar,color,name FROM users WHERE id=?", uid)), png)
+    push_person(uid)
+    return {"ok": True}
+
+
+@app.get("/api/people/{uid}/face/{key}")
+def get_face(uid: int, key: str, who: Who = Depends(signed_in)):
+    need_visible(uid, who)
+    f = db.one("SELECT png FROM faces WHERE user_id=? AND key=?", uid, key)
+    if not f:
+        raise HTTPException(404, "No such picture")
+    return Response(f["png"], media_type="image/png")
+
+
+class DayOff(BaseModel):
+    until: str = Field(pattern=r"^(\d{4}-\d\d-\d\d|today|)$")  # the last day off; empty ends it
+
+
+@app.put("/api/people/{uid}/off")
+def day_off(uid: int, b: DayOff, who: Who = Depends(grown)):
+    """Home sick or on vacation: nobody is told they didn't arrive."""
+    need_visible(uid, who)
+    until = today() if b.until == "today" else b.until
+    db.run("UPDATE users SET off_until=? WHERE id=?", until, uid)
+    if until:
+        db.run("UPDATE routines SET missing='' WHERE user_id=?", uid)
+    push_person(uid)
+    return {"until": until}
+
+
+# ---------------------------------------------------------------- on my way
+
+def open_trip(uid: int) -> dict | None:
+    return db.one("SELECT * FROM trips WHERE user_id=? AND ended IS NULL ORDER BY id DESC LIMIT 1", uid)
+
+
+def trip_state(uid: int, viewer: int | None) -> dict | None:
+    t = open_trip(uid)
+    if not t:
+        return None
+    out = {k: t[k] for k in ("id", "started", "eta", "eta_from", "left_m", "name", "place_id", "lat", "lon", "app")}
+    if is_friend(viewer) and viewer != uid:  # when, but not where to
+        out |= {"name": "", "place_id": None, "lat": None, "lon": None}
+    return out
+
+
+def start_trip(uid: int, name="", place_id=None, lat=None, lon=None, eta=None, left=None, app="", nav_since=None):
+    now = now_ms()
+    for t in db.all("SELECT * FROM trips WHERE user_id=? AND ended IS NULL", uid):
+        end_trip(t, "replaced", quiet=True)
+    db.run("""INSERT INTO trips(user_id,started,name,place_id,lat,lon,eta,eta_from,left_m,app,nav_since,seen) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+           uid, now, name, place_id, lat, lon, eta, "navigation" if nav_since else "estimate", left, app, nav_since, now)
+    happened(uid, "trip", now, place_id, value=str(eta) if eta else None, note=name or None)
+
+
+def end_trip(t: dict, how: str, quiet=False, place_id: int | None = None, ts: int | None = None):
+    if not db.run("UPDATE trips SET ended=?, how=? WHERE id=? AND ended IS NULL", now_ms(), how, t["id"]).rowcount or quiet:
+        return
+    if how == "arrived":
+        happened(t["user_id"], "trip_end", ts or now_ms(), place_id or t["place_id"], note=t["name"] or None)
+    push_person(t["user_id"])
+
+
+def estimated(uid: int, lat: float, lon: float) -> tuple[int | None, int | None]:
+    now = now_ms()
+    recent = load_fixes(uid, now - 900_000, now + DAY, db.config().max_accuracy_m)
+    if not recent:
+        last = db.one("SELECT ts,lat,lon FROM points WHERE user_id=? ORDER BY ts DESC LIMIT 1", uid)
+        recent = [Fix(last["ts"], last["lat"], last["lon"])] if last else []
+    return estimate(recent[-1].lat, recent[-1].lon, lat, lon, recent, now) if recent else (None, None)
+
+
+def update_trip(uid: int, nav: Navigation | None, news: list):
+    """After each upload: start trip mode when navigation starts, keep the arrival time current, and notice the arrival."""
+    t, now = open_trip(uid), now_ms()
+    if nav and nav.eta and not now - 3_600_000 < nav.eta < now + 3 * DAY:
+        nav.eta = None  # misread
+    if nav and not t:
+        if not db.one("SELECT 1 FROM trips WHERE user_id=? AND nav_since=?", uid, nav.since) and nav.eta:  # else ended by hand, or no time known yet
+            start_trip(uid, nav.to.strip(), eta=nav.eta, left=nav.left_m, app=nav.app, nav_since=nav.since)
+        return
+    if not t:
+        return
+    here = db.one("SELECT ts,lat,lon FROM points WHERE user_id=? ORDER BY ts DESC LIMIT 1", uid)
+    arrived = next((x for x in news if x[0] == "arrive" and (x[1] == t["place_id"] or (t["lat"] is None and (t["left_m"] or 0) < 1000))), None)
+    if arrived:
+        return end_trip(t, "arrived", place_id=arrived[1], ts=arrived[2])
+    if t["lat"] is not None and here and here["ts"] > t["started"]:
+        p = db.one("SELECT radius FROM places WHERE id=?", t["place_id"]) if t["place_id"] else None
+        if distance_m(here["lat"], here["lon"], t["lat"], t["lon"]) <= max(ARRIVED_M, p["radius"] if p else 0):
+            return end_trip(t, "arrived")
+    if nav and nav.eta:
+        db.run("UPDATE trips SET eta=?, eta_from='navigation', left_m=?, app=?, nav_since=?, seen=? WHERE id=?", nav.eta, nav.left_m, nav.app, nav.since, now, t["id"])
+    elif t["lat"] is not None:
+        eta, left = estimated(uid, t["lat"], t["lon"])
+        db.run("UPDATE trips SET eta=?, eta_from='estimate', left_m=?, seen=? WHERE id=?", eta, left, now, t["id"])
+    elif not nav:  # navigation was closed, and only it knew where they were going
+        near = (t["left_m"] is not None and t["left_m"] < 800) or (t["left_m"] is None and t["eta"] and t["eta"] - now < 180_000)
+        end_trip(t, "arrived" if near else "stopped")
+
+
+class TripIn(BaseModel):
+    place_id: int | None = None
+    name: str = Field("", max_length=80)
+    lat: float | None = Field(None, ge=-90, le=90)
+    lon: float | None = Field(None, ge=-180, le=180)
+
+
+@app.post("/api/trip")
+def on_my_way(b: TripIn, who: Who = Depends(person)):
+    if b.place_id is not None:
+        p = next((p for p in places_for(who.user_id) if p.id == b.place_id), None)
+        if not p:
+            raise HTTPException(404, "No such place")
+        name, lat, lon = p.name, p.lat, p.lon
+    elif b.lat is not None and b.lon is not None:
+        name, lat, lon = b.name.strip(), b.lat, b.lon
+    else:
+        raise HTTPException(400, "Choose where you're going")
+    eta, left = estimated(who.user_id, lat, lon)
+    start_trip(who.user_id, name, b.place_id, lat, lon, eta, left)
+    push_person(who.user_id)
+    return trip_state(who.user_id, who.user_id)
+
+
+@app.post("/api/trip/end")
+def stop_trip(who: Who = Depends(person)):
+    if t := open_trip(who.user_id):
+        end_trip(t, "ended")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- check in, messages
+
+class CheckIn(BaseModel):
+    message: str = Field("", max_length=140)
+
+
+@app.post("/api/checkin")
+def check_in(b: CheckIn, who: Who = Depends(person)):
+    """"I'm here and I'm OK", to everyone who can see this person."""
+    throttle(f"checkin:{who.user_id}", limit=10, window=60)
+    spot = (person_state(who.user_id, viewer=who.user_id) or {}).get("spot") or {}
+    happened(who.user_id, "checkin", now_ms(), spot.get("place_id"), note=b.message.strip() or None)
+    return {"ok": True}
+
+
+class MessageIn(BaseModel):
+    to: int | None = None  # nobody = the whole family
+    text: str = Field(min_length=1, max_length=500)
+
+
+def message_state(m: dict) -> dict:
+    return m | {"read": [r["user_id"] for r in db.all("SELECT user_id FROM message_receipts WHERE message_id=? AND read IS NOT NULL", m["id"])]}
+
+
+def unread(uid: int | None) -> int:
+    return db.one("SELECT COUNT(*) n FROM message_receipts WHERE user_id=? AND read IS NULL", uid)["n"] if uid is not None else 0
+
+
+def push_message(mid: int):
+    m = message_state(db.one("SELECT * FROM messages WHERE id=?", mid))
+    for v in {m["from_user"], *(r["user_id"] for r in db.all("SELECT user_id FROM message_receipts WHERE message_id=?", mid))} - {None}:
+        hub.show(v, {"type": "message", "message": m, "unread": unread(v)})
+
+
+@app.post("/api/messages")
+def send_message(b: MessageIn, who: Who = Depends(signed_in)):
+    text = b.text.strip()
+    if not text:
+        raise HTTPException(400, "Write something first")
+    throttle(f"message:{who.token}", limit=30, window=60)
+    if b.to is not None:
+        need_visible(b.to, who)
+        if b.to == who.user_id:
+            raise HTTPException(400, "That's you")
+        to = [b.to]
+    elif who.friend:
+        raise HTTPException(400, "Choose who to send it to")
+    else:
+        to = [u["id"] for u in db.all("SELECT id FROM users WHERE role='family'") if u["id"] != who.user_id]
+    if not to:
+        raise HTTPException(409, "There is nobody else in the family yet")
+    with db.tx():
+        mid = db.run("INSERT INTO messages(ts,from_user,from_name,to_user,text) VALUES(?,?,?,?,?)", now_ms(), who.user_id, who.name, b.to, text).lastrowid
+        for u in to:
+            db.run("INSERT INTO message_receipts(message_id,user_id) VALUES(?,?)", mid, u)
+    push_message(mid)
+    return message_state(db.one("SELECT * FROM messages WHERE id=?", mid))
+
+
+@app.get("/api/messages")
+def read_messages(before: int | None = None, who: Who = Depends(person)):
+    rows = db.all("""SELECT * FROM messages m WHERE m.id<? AND (m.from_user=? OR EXISTS(SELECT 1 FROM message_receipts r WHERE r.message_id=m.id AND r.user_id=?))
+                     ORDER BY m.id DESC LIMIT 60""", before or 2**62, who.user_id, who.user_id)
+    return [message_state(m) for m in reversed(rows)]
+
+
+class GotMessages(BaseModel):
+    ids: list[int] = Field(max_length=200)
+    read: bool = False
+
+
+@app.post("/api/messages/seen")
+def messages_seen(b: GotMessages, who: Who = Depends(person)):
+    now = now_ms()
+    for i in b.ids:
+        if db.run("UPDATE message_receipts SET delivered=COALESCE(delivered,?)" + (", read=?" if b.read else "") + " WHERE message_id=? AND user_id=? AND read IS NULL",
+                  now, *([now] if b.read else []), i, who.user_id).rowcount and b.read:
+            push_message(i)
+    return {"unread": unread(who.user_id)}
 
 
 # ---------------------------------------------------------------- alerts and activity
@@ -1432,19 +1850,23 @@ def my_alerts(who: Who = Depends(person)):
     u = db.one("SELECT prefs,role,number FROM users WHERE id=?", who.user_id)
     usual = u["role"] == "family"
     return {"watches": db.all("SELECT target,place_id,arrive,leave FROM watches WHERE viewer=?", who.user_id),
-            "prefs": {"battery": usual, "quiet": usual} | json.loads(u["prefs"]), "number": u["number"]}
+            "prefs": dict.fromkeys(PREFS, usual) | json.loads(u["prefs"]), "number": u["number"]}
 
 
 class Prefs(BaseModel):
     battery: bool | None = None
     quiet: bool | None = None
+    routines: bool | None = None
+    checkins: bool | None = None
+    trips: bool | None = None
+    speed: bool | None = None
     number: str | None = PhoneNumber
 
 
 @app.put("/api/alerts")
 def set_alerts(b: Prefs, who: Who = Depends(person)):
     old = json.loads(db.one("SELECT prefs FROM users WHERE id=?", who.user_id)["prefs"])
-    db.run("UPDATE users SET prefs=? WHERE id=?", json.dumps(old | b.model_dump(include={"battery", "quiet"}, exclude_none=True)), who.user_id)
+    db.run("UPDATE users SET prefs=? WHERE id=?", json.dumps(old | b.model_dump(include=set(PREFS), exclude_none=True)), who.user_id)
     if b.number is not None:
         db.run("UPDATE users SET number=? WHERE id=?", b.number.strip(), who.user_id)
     return {"ok": True}

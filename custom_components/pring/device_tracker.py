@@ -34,6 +34,12 @@ class PringTracker(PringEntity, TrackerEntity):
         return round(self._fix.get("acc") or 0)
 
     @property
+    def entity_picture(self) -> str | None:
+        """The person's own icon, so Home Assistant's map shows it too."""
+        c, face = self.coordinator, self.person.get("face")
+        return f"/api/pring/{c.config_entry.entry_id}/face/{self.uid}/{face}?key={c.key}" if face else None
+
+    @property
     def battery_level(self) -> int | None:
         return self.person.get("battery")
 

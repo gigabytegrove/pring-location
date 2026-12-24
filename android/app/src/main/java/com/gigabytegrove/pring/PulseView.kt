@@ -1,4 +1,4 @@
-package app.pring
+package com.gigabytegrove.pring
 
 import android.animation.ValueAnimator
 import android.content.Context

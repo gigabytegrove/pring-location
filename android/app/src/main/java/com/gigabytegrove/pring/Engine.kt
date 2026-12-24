@@ -1,4 +1,4 @@
-package app.pring
+package com.gigabytegrove.pring
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -58,6 +58,7 @@ object Engine {
     fun watch(f: () -> Unit) { watchers += f }
     fun unwatch(f: () -> Unit) { watchers -= f }
     private fun changed() = watchers.forEach { main.post(it) }
+    fun refreshScreens() = changed()
 
     // ------------------------------------------------------------ locations
 
@@ -96,7 +97,7 @@ object Engine {
                 val (level, charging) = battery()
                 val (drives, lastDrive) = queue.drive()
                 val body = JSONObject().put("points", points).put("drive", drives).put("charging", charging).put("gps", gpsState())
-                    .put("app_version", Net.VERSION).put("update", Updater.report()).apply { level?.let { put("battery", it) } }
+                    .put("app_version", Net.VERSION).put("package", BuildConfig.APPLICATION_ID).put("update", Updater.report()).put("nav", Navigation.report() ?: JSONObject.NULL).apply { level?.let { put("battery", it) } }
                 val reply = try { Net.post(server, token, "points", body) } catch (e: HttpError) {
                     if (e.code != 422) throw e
                     Log.e(TAG, "Server refused a batch of ${points.length()} locations; skipping it", e)
@@ -126,7 +127,7 @@ object Engine {
     private const val REFRESH = 5 * 60_000L; private const val HOUR = 60 * 60_000L
     private fun keepCopy() {
         val now = SystemClock.elapsedRealtime()
-        if (lastError != null || now - refreshed < REFRESH) return
+        if (lastError != null || now - refreshed < (if (Widget.used(ctx)) 60_000L else REFRESH)) return
         refreshed = now
         val all = now - days >= HOUR; if (all) days = now
         // On its own thread: a slow download must never hold up a call for help.
@@ -147,6 +148,8 @@ object Engine {
             when (m.getString("type")) {
                 "sync" -> sync(m)
                 "ping" -> pinged(m.getJSONObject("ping"))
+                "ping_stop" -> Ring.cancel(m.getString("id"))
+                "message" -> m.getJSONObject("message").let { if (it.optInt("from_user") != store.personId && !it.getJSONArray("read").toString().removeSurrounding("[", "]").split(",").contains(store.personId.toString())) messages(JSONArray().put(it)) }
                 "notice" -> notices(JSONArray().put(m.getJSONObject("notice")))
                 "sos" -> oneSos(m.getJSONObject("sos"))
             }
@@ -160,6 +163,7 @@ object Engine {
         Updater.offered(j.optJSONObject("app")); move()
         j.optJSONArray("contacts")?.let { if (it.toString() != store.contacts.toString()) store.contacts = it }
         j.optJSONArray("notices")?.let(::notices)
+        j.optJSONArray("messages")?.let(::messages)
         j.getJSONArray("pings").each(::pinged)
         val active = ArrayList<JSONObject>().apply { j.getJSONArray("sos").each { add(it) } }
         val mine = active.firstOrNull { it.getInt("user_id") == store.personId }
@@ -194,10 +198,21 @@ object Engine {
         if (ids.length() > 0) quietly { Net.post(store.server!!, store.token, "notices/seen", JSONObject().put("ids", ids)) }
     }
 
+    private val heard = LinkedHashSet<Long>()
+    private fun messages(list: JSONArray) {
+        val ids = JSONArray()
+        list.each { m -> val id = m.getLong("id"); if (heard.add(id)) { ids.put(id); if (visible == 0) Notify.message(m) } } // an open app shows it by itself
+        while (heard.size > 300) heard.remove(heard.first())
+        if (ids.length() > 0) try { Net.post(store.server!!, store.token, "messages/seen", JSONObject().put("ids", ids)) }
+        catch (e: IOException) { Log.w(TAG, "Message receipt not sent: ${e.message}") }
+    }
+
+    fun offToday(person: Int) = handler.post { quietly { Net.send(store.server!!, store.token, "PUT", "people/$person/off", JSONObject().put("until", "today")) } }
+
     private fun pinged(p: JSONObject) {
         val id = p.getString("id")
         if (shownPings.add(id)) {
-            Notify.ping(id, p.getString("from_name"))
+            if (p.optInt("loud") == 1) Ring.start(Ring.Call(id, p.getString("from_name"), p.optString("message"))) else Notify.ping(id, p.getString("from_name"))
             fixNow?.invoke()
         }
         if (shownPings.size > 200) shownPings.remove(shownPings.first())
@@ -324,8 +339,8 @@ object Engine {
     private fun disconnected() { forget(); Notify.attention(ctx.getString(R.string.was_disconnected)) }
 
     fun forget() {
-        Siren.stop(); alerts = emptyList(); mySos = null; announced.clear()
-        store.clear(); queue.clear(); mirror.clear(); tiles.clear(); refreshed = -REFRESH; days = -HOUR
+        Siren.stop(); Ring.answer(); Navigation.clear(); alerts = emptyList(); mySos = null; announced.clear()
+        store.clear(); queue.clear(); mirror.clear(); tiles.clear(); refreshed = -REFRESH; days = -HOUR; Widget.redraw(ctx)
         ctx.stopService(Intent(ctx, TrackerService::class.java))
         changed()
     }

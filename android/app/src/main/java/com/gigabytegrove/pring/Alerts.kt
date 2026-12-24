@@ -1,4 +1,4 @@
-package app.pring
+package com.gigabytegrove.pring
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -23,7 +23,7 @@ object Notify {
     const val TRACKING_ID = 1
     private const val ATTENTION_ID = 2
     private const val UPDATE_ID = 6
-    private const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"; private const val NEWS = "news"
+    private const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"; private const val NEWS = "news"; private const val MESSAGES = "messages"
     private val c get() = Engine.ctx
 
     fun channels(c: Context) {
@@ -35,6 +35,7 @@ object Notify {
             enableVibration(true); vibrationPattern = longArrayOf(0, 250, 120, 250, 120, 500)
         })
         m.createNotificationChannel(NotificationChannel(NEWS, c.getString(R.string.ch_news), NotificationManager.IMPORTANCE_DEFAULT))
+        m.createNotificationChannel(NotificationChannel(MESSAGES, c.getString(R.string.ch_messages), NotificationManager.IMPORTANCE_HIGH))
         // Silent on purpose: Siren plays the alarm, looping, on the alarm volume.
         m.createNotificationChannel(NotificationChannel(HELP, c.getString(R.string.ch_help), NotificationManager.IMPORTANCE_HIGH).apply {
             setSound(null, null); lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setBypassDnd(true)
@@ -65,13 +66,50 @@ object Notify {
     fun notice(n: org.json.JSONObject) {
         val name = n.getString("name"); val place = n.optString("place"); val value = n.optString("value")
         val time = android.text.format.DateUtils.formatDateTime(c, n.getLong("ts"), android.text.format.DateUtils.FORMAT_SHOW_TIME)
-        val text = when (n.getString("kind")) {
+        val note = if (n.isNull("note")) "" else n.optString("note"); val at = if (n.isNull("place")) note else place
+        fun clock(ms: String) = ms.toLongOrNull()?.let { android.text.format.DateUtils.formatDateTime(c, it, android.text.format.DateUtils.FORMAT_SHOW_TIME) }.orEmpty()
+        var more = time; val kind = n.getString("kind")
+        val text = when (kind) {
+            "missing" -> c.getString(R.string.n_missing, name, at.ifEmpty { c.getString(R.string.somewhere) }, clock(value))
+            "there" -> c.getString(R.string.n_there, name, at.ifEmpty { c.getString(R.string.somewhere) })
+            "checkin" -> { more = listOf(if (n.isNull("place")) "" else place, note).filter { it.isNotEmpty() }.joinToString(". ").ifEmpty { time }; c.getString(R.string.n_checkin, name) }
+            "trip" -> { if (!n.isNull("value")) more = c.getString(R.string.n_arriving, clock(value)); if (at.isEmpty()) c.getString(R.string.n_trip, name) else c.getString(R.string.n_trip_to, name, at) }
+            "trip_end" -> if (at.isEmpty()) c.getString(R.string.n_arrived, name) else c.getString(R.string.n_arrive, name, at)
+            "speed" -> c.getString(R.string.n_speed, name, (value.toDoubleOrNull() ?: 0.0).let { if (Engine.store.config.optString("units") == "metric") "${Math.round(it * 3.6)} km/h" else "${Math.round(it * 2.23694)} mph" })
             "arrive" -> c.getString(R.string.n_arrive, name, place); "leave" -> c.getString(R.string.n_leave, name, place)
             "low_battery" -> c.getString(R.string.n_battery, name, value); "quiet" -> c.getString(R.string.n_quiet, name)
             "location_off" -> c.getString(R.string.n_off, name); else -> return // from a newer server
         }
-        post(7, n.getString("id"), NotificationCompat.Builder(c, NEWS).setSmallIcon(R.drawable.ic_notify).setContentTitle(text).setContentText(time)
-            .setWhen(n.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).build())
+        post(7, n.getString("id"), NotificationCompat.Builder(c, NEWS).setSmallIcon(R.drawable.ic_notify).setContentTitle(text).setContentText(more)
+            .setWhen(n.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).apply {
+                // Home sick? One tap ends today's alerts about them, for everyone.
+                if (kind == "missing") addAction(0, c.getString(R.string.off_today), PendingIntent.getBroadcast(c, 20_000 + n.getInt("user_id"), Intent(c, ReplyReceiver::class.java).setAction("off")
+                    .putExtra("id", n.getString("id")).putExtra("person", n.getInt("user_id")), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            }.build())
+    }
+    fun noticeDone(id: String) = NotificationManagerCompat.from(c).cancel(id, 7)
+
+    fun message(m: org.json.JSONObject) {
+        val from = m.getString("from_name")
+        post(9, m.getString("id"), NotificationCompat.Builder(c, MESSAGES).setSmallIcon(R.drawable.ic_notify).setContentTitle(if (m.isNull("to_user")) c.getString(R.string.to_family, from) else from)
+            .setContentText(m.getString("text")).setStyle(NotificationCompat.BigTextStyle().bigText(m.getString("text"))).setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setWhen(m.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 12) { action = "messages"; putExtra("open", "messages") }).build())
+    }
+    fun messagesRead() { val m = c.getSystemService(NotificationManager::class.java); m.activeNotifications.filter { it.id == 9 }.forEach { m.cancel(it.tag, 9) } }
+
+    fun ring(r: Ring.Call) {
+        val open = open(RingActivity::class.java, 13)
+        post(10, null, NotificationCompat.Builder(c, HELP).setSmallIcon(R.drawable.ic_notify).setColor(c.getColor(R.color.sun)).setColorized(true)
+            .setContentTitle(c.getString(if (r.message.isEmpty()) R.string.ring_find else R.string.ring_title, r.from)).setContentText(r.message.ifEmpty { c.getString(R.string.ring_tap) }).setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MAX).setCategory(NotificationCompat.CATEGORY_CALL).setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .addAction(0, c.getString(R.string.ring_ok), PendingIntent.getBroadcast(c, 14, Intent(c, ReplyReceiver::class.java).setAction("ring").putExtra("id", r.id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .setContentIntent(open).setFullScreenIntent(open, true).build())
+        if (Engine.visible > 0) c.startActivity(Intent(c, RingActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    fun ringOver(r: Ring.Call, missed: Boolean) {
+        NotificationManagerCompat.from(c).cancel(10)
+        if (missed) post(11, r.id, NotificationCompat.Builder(c, PING).setSmallIcon(R.drawable.ic_notify).setContentTitle(c.getString(R.string.ring_missed, r.from)).setContentText(r.message)
+            .setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).build())
     }
 
     fun crash() {
@@ -121,8 +159,13 @@ object Notify {
     fun clearAttention() = NotificationManagerCompat.from(c).cancel(ATTENTION_ID)
 }
 
-/** The looping alarm for someone else's call for help. Uses the alarm volume, so it sounds in silent mode. */
-object Siren {
+/** The looping alarm for someone else's call for help. */
+object Siren : Looping(R.raw.siren, 5 * 60_000L)
+/** Its friendlier sister, for urgent pings and lost phones. Ring.kt decides when it stops. */
+object Ringer : Looping(R.raw.pring, Ring.MAX + 10_000)
+
+/** Uses the alarm volume, so it sounds in silent mode. */
+open class Looping(private val sound: Int, private val limit: Long) {
     private val main = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
     private var buzz: Vibrator? = null
@@ -133,13 +176,13 @@ object Siren {
         if (buzz != null) return@post
         @Suppress("DEPRECATION")
         buzz = (c.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator).also { it.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 300), 0), attrs) }
-        val own = Uri.parse("android.resource://${c.packageName}/${R.raw.siren}")
+        val own = Uri.parse("android.resource://${c.packageName}/$sound")
         for (uri in listOf(own, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))) {
             val p = MediaPlayer()
             try { p.setAudioAttributes(attrs); p.setDataSource(c, uri ?: continue); p.isLooping = true; p.prepare(); p.start(); player = p; break }
             catch (e: Exception) { p.release(); Log.e("Pring", "Could not play $uri", e) }
         }
-        main.postDelayed(stopper, 5 * 60_000L)
+        main.postDelayed(stopper, limit)
     } }
     fun stop() { main.post { halt() } }
     private fun halt() { main.removeCallbacks(stopper); player?.release(); player = null; buzz?.cancel(); buzz = null }
@@ -151,6 +194,8 @@ class ReplyReceiver : BroadcastReceiver() {
         when (i.action) {
             "ping" -> { Notify.pingDone(id); Engine.answerPing(id) }
             "sos" -> Engine.silence(id, responding = true)
+            "ring" -> Ring.answer()
+            "off" -> { Notify.noticeDone(id); Engine.offToday(i.getIntExtra("person", 0)) }
         }
         val done = goAsync()
         Engine.handler.post { done.finish() }

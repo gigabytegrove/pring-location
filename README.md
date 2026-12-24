@@ -14,6 +14,11 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 - **Works offline:** the app opens with no connection and shows the last known positions, saved days and any map area you've looked at
 - **Live map** with who is where, how long they have been there, speed, battery and accuracy
 - **Last 24 hours** of movement on the map, with a timeline of stops, durations and trips
+- **Didn't arrive:** be told when someone isn't at school or work by a set time, with one tap for a sick day
+- **On my way:** share a live arrival time, taken from Google Maps while it guides you, and tell everyone when you get there
+- **Ring on silent:** an urgent ping at full volume with a message, also for finding a lost phone
+- **Check in** with one tap, **messages** to everyone or one person, and **speed alerts** for the people you choose
+- **Home screen widget** on Android, and **map and people cards** for Home Assistant dashboards
 - **Any moment:** drag the time bar, or pick a date and time, to see where someone was
 - **Ping:** a button on every family member's card. It rings a person's phone, fetches a fresh location, and shows when they answer
 - **Call for help:** a small SOS button, then one confirmation you hold for two seconds. In the app and in the browser. Sounds an alarm on every other phone, even on silent, until someone reacts
@@ -74,11 +79,23 @@ Open `http://your-server:8420/manage` for people, phones, tracking, Home Assista
 
 **Low battery and silent phones.** You're told when a phone drops to 15%, and when one hasn't reported for an hour or has location turned off. Change both limits under **Settings, Tracking**.
 
-**Texting for help.** Each person saves a mobile number under **Settings, Me**. Then turn on **Text my family** under **Settings, Safety** on each phone, and allow Android's request. If the server hasn't answered a call for help within 20 seconds, the phone texts the family with its last position. The text goes to everyone who saved a number and is allowed to see that person, including children and friends. Without the permission, the help screen has a button that opens your messaging app with the text filled in. Android may block the permission for apps from outside a store: open the app's page in Android settings, tap the three dots, and choose **Allow restricted settings**.
+**Texting for help.** Each person saves a mobile number under **Settings, Me**. Then turn on **Text my family** under **Settings, Safety and trips** on each phone, and allow Android's request. If the server hasn't answered a call for help within 20 seconds, the phone texts the family with its last position. The text goes to everyone who saved a number and is allowed to see that person, including children and friends. Without the permission, the help screen has a button that opens your messaging app with the text filled in. Android may block the permission for apps from outside a store: open the app's page in Android settings, tap the three dots, and choose **Allow restricted settings**.
 
 **Driving reports** are on each person's page. Hard brakes and fast starts come from GPS speed, so they are estimates, and the app can't tell a driver from a passenger. Turn them off under **Settings, Tracking**.
 
 **Crash detection** watches for a hard impact followed by a stop while driving. The phone sounds an alarm for 30 seconds, then calls your family for help unless you say you're OK.
+
+**Didn't arrive.** Under **Settings, Alerts**, add who should be where, by when, and on which days. If they aren't there and haven't been that day, the adults in the family are told, and told again once they arrive. For a sick day or vacation, press **Off today** next to the alert, on the person's page, on the notification itself, or use the **Day off** switch in Home Assistant. You can also choose the last day off. It ends by itself, and children can't set it. Times use `TZ` from `.env`.
+
+**Speed alerts** are per person: an admin sets a limit under **Settings, Family and friends**. The adults and that person are told, once per stretch. A phone can't tell a driver from a passenger.
+
+**Trips.** Press **On my way** and choose a place or address. Everyone who can see you gets your arrival time on the map, and is told when you arrive. Friends see the time but not where you're going. The time is an estimate from distance and speed, unless navigation knows better:
+
+- Turn on **Trip mode from navigation** under **Settings, Safety and trips** on the phone. When Google Maps starts guiding you, trip mode starts by itself with Google's arrival time. Google Maps doesn't tell other apps the destination or the route, so Pring shows the time only.
+- Waze often doesn't put its arrival time where other apps can read it. Start with **On my way** in Pring and choose Waze there; Pring then knows the destination and estimates the time.
+- Android calls this notification access and warns about it. Pring looks only at the navigation apps listed in `Navigation.kt`, and keeps only the arrival time and distance. If Android blocks it for an app from outside a store, use **Allow restricted settings** as described above.
+
+**Ring on silent** is on each person's page. The phone rings at full alarm volume for up to two minutes, with your message on the screen, until someone answers or you stop it. To find your own phone, open your own page in a browser. Friends can't use it. A phone set to total silence, with alarms blocked too, stays quiet.
 
 ## Friends and children
 
@@ -110,6 +127,25 @@ In HACS, add this repository as a custom repository of type **Integration** and 
 
 HACS can only read this repository if it is public or your HACS GitHub account can access it. Otherwise, copy the folder.
 
+**Dashboard cards.** Edit a dashboard, choose **Add card**, and search for Pring:
+
+- **Pring map:** the live map with your family's icons, places, stacks and arrival times
+- **Pring people:** where everyone is, with ping buttons
+
+![Both cards on a dashboard](docs/home-assistant.png)
+
+They come with the integration, so there is nothing else to install. If they don't show up after an update, restart Home Assistant and reload the page. Everything goes through Home Assistant's own address, so the cards also work away from home. In YAML:
+
+```yaml
+type: custom:pring-map-card
+title: Family
+height: 420          # pixels
+people: [Sam, Dana]  # leave out for everyone
+places: true
+```
+
+Your family's icons also appear on Home Assistant's own map.
+
 Each person becomes a device:
 
 | Entity | What it is |
@@ -119,9 +155,11 @@ Each person becomes a device:
 | Speed, Battery, Last update | Last update is off by default |
 | Call for help | On while that person's alarm is active |
 | Phone reporting | Off when the phone has gone quiet |
-| Ping | Button that rings their phone |
+| Arrival time, Destination | While they are on the way |
+| Ping, Ring on silent | Buttons for their phone |
+| Day off | Switch that silences "didn't arrive" alerts for today |
 
-Events: `pring_sos` (`person`, `active`, `reason`, `latitude`, `longitude`; the reason is `help` or `crash`), `pring_alert` (`person`, `kind`: `low_battery`, `quiet`, `back` or `location_off`), `pring_place_changed` (`person`, `from`, `to`), `pring_ping_answered` (`person`, `from`). The action `pring.location_at` returns where a person was at a given time.
+Events: `pring_sos` (`person`, `active`, `reason`, `latitude`, `longitude`; the reason is `help` or `crash`), `pring_alert` (`person`, `kind`: `low_battery`, `quiet`, `back`, `location_off`, `missing`, `there`, `checkin`, `trip`, `trip_end` or `speed`, `value`, `place`), `pring_place_changed` (`person`, `from`, `to`), `pring_ping_answered` (`person`, `from`). The action `pring.location_at` returns where a person was at a given time.
 
 ```yaml
 automation:
@@ -133,6 +171,14 @@ automation:
     actions:
       - action: light.turn_on
         target: { entity_id: all }
+```
+
+The actions `pring.ring` (a person and an optional message) and `pring.send_message` (one person, or everyone) reach phones from automations:
+
+```yaml
+actions:
+  - action: pring.send_message
+    data: { message: "The garage door is still open" }
 ```
 
 ## Settings
@@ -152,6 +198,8 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 - A connected phone can't change server settings without an admin's password.
 
 ## Updating and backup
+
+**Coming from a version before 1.6?** The Android app is now called `com.gigabytegrove.pring` instead of `app.pring`. To Android that is a different app, so each phone needs one last install by hand: under **Settings, Family and friends**, click the phone, then **Move to the new app**, and open the link on that phone. Uninstall the old Pring afterwards. Until then the old app keeps working.
 
 ```sh
 ./update.sh

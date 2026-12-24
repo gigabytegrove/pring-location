@@ -131,7 +131,7 @@ def test_flow(c):
         assert s.receive_json()["type"] == "sync" and b.receive_json()["type"] == "sync"
         pid = c.post(f"/api/people/{kid}/ping", headers=brad).json()["id"]
         m = s.receive_json()
-        assert m["type"] == "ping" and m["ping"] == {"id": pid, "from_name": "Brad", "created": m["ping"]["created"]}
+        assert m["type"] == "ping" and m["ping"] == {"id": pid, "from_name": "Brad", "created": m["ping"]["created"], "loud": 0, "message": ""}
         c.post(f"/api/pings/{pid}", json={"state": "answered"}, headers=sam)
         assert main.db.one("SELECT answered FROM pings")["answered"]
 
@@ -254,7 +254,7 @@ def test_app_update_offer(c, monkeypatch, tmp_path):
     sync = lambda: c.post("/api/points", json={"points": [], "app_version": "1.3.0 (29909000)"}, headers=me).json()
     assert sync()["app"] is None and sync()["config"]["public_url"] == "https://pring.test"
     apk.write_bytes(b"12345")
-    info = {"code": 29909001, "name": "1.3.1", "sha256": "ab", "size": 5}
+    info = {"code": 29909001, "name": "1.3.1", "sha256": "ab", "size": 5, "package": "app.pring"}
     apk.with_suffix(".json").write_text(json.dumps(info | {"source": "x"}))
     assert sync()["app"] == info and c.get("/download/pring.apk").content == b"12345"
     apk.write_bytes(b"123456")  # half-way through a new build
@@ -293,6 +293,20 @@ def test_force_update(c, monkeypatch, tmp_path):
     d = c.get("/api/people/2/phone", headers=H).json()
     assert not d["behind"] and d["asked"] is None
     assert c.post("/api/people/2/phone/update", headers=H).status_code == 409
+
+
+def test_old_app_is_not_offered_the_renamed_one(c, monkeypatch, tmp_path):
+    apk = tmp_path / "pring.apk"
+    apk.write_bytes(b"new")
+    apk.with_suffix(".json").write_text(json.dumps({"code": 200, "name": "1.6.0", "sha256": "ab", "size": 3, "package": "com.gigabytegrove.pring"}))
+    monkeypatch.setattr(settings, "APK_PATH", apk)
+    me = connect(c, 1)
+    up = lambda **k: c.post("/api/points", json={"points": [], "app_version": "1.5.1 (100)"} | k, headers=me).json()["app"]
+    assert up() is None and c.get("/api/people/1/phone", headers=H).json()["moved"]
+    assert c.post("/api/people/1/phone/update", headers=H).status_code == 409
+    assert up(package="com.gigabytegrove.pring")["code"] == 200
+    d = c.get("/api/people/1/phone", headers=H).json()
+    assert not d["moved"] and d["behind"]
 
 
 def test_members_change_only_their_own_places(c):
@@ -502,3 +516,189 @@ def test_unlock_in_app(c):
     c.put("/api/config", json={"retention_days": 60})
     assert c.get("/api/state").json()["config"]["ping_interval_s"] == 20  # the rest stays
     assert c.put("/api/config", json={"retention_days": 0}).status_code == 422
+
+
+def clock(monkeypatch, day="2026-09-14", hm="08:16"):
+    """Monday the 14th unless told otherwise. Only the routine check reads the wall clock."""
+    t = time.strptime(f"{day} {hm}", "%Y-%m-%d %H:%M")
+    monkeypatch.setattr(main.time, "localtime", lambda *a: t)
+    monkeypatch.setattr(main, "today", lambda: day)
+    monkeypatch.setattr(main, "day_start", lambda: 0)
+
+
+def kinds(c, headers):
+    return [e["kind"] for e in c.get("/api/activity", headers=headers).json()]
+
+
+def test_expected_arrivals(c, monkeypatch):
+    home = c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100}, headers=H).json()["id"]
+    school = c.post("/api/places", json={"name": "School", "lat": 40.05, "lon": -75.05, "radius": 100}, headers=H).json()["id"]
+    c.post("/api/people", json={"name": "Kaleb", "child": True}, headers=H)
+    c.post("/api/people", json={"name": "Jen"}, headers=H)
+    me, kid, jen = connect(c, 1), connect(c, 2), connect(c, 3)
+    report(c, kid, 40, 5, 20)
+    clock(monkeypatch, hm="07:00")
+    r = {"user_id": 2, "place_id": school, "days": [0, 1, 2, 3, 4], "by_min": 8 * 60 + 15}
+    assert c.post("/api/routines", json=r, headers=kid).status_code == 403 and c.get("/api/routines", headers=kid).status_code == 403
+    rid = c.post("/api/routines", json=r, headers=jen).json()["id"]
+    # Off sick: silence.
+    assert c.put("/api/people/2/off", json={"until": "today"}, headers=kid).status_code == 403
+    c.put("/api/people/2/off", json={"until": "today"}, headers=jen)
+    assert next(p for p in c.get("/api/state", headers=me).json()["people"] if p["id"] == 2)["off_until"] == "2026-09-14"
+    assert "off_until" not in next(p for p in c.get("/api/state", headers=kid).json()["people"] if p["id"] == 2)
+    clock(monkeypatch)
+    main.check_routines()
+    assert "missing" not in kinds(c, me)
+    # Tuesday, back to normal, and not there.
+    clock(monkeypatch, "2026-09-15", "08:14")
+    main.check_routines()
+    assert "missing" not in kinds(c, me)
+    clock(monkeypatch, "2026-09-15")
+    main.check_routines()
+    main.check_routines()
+    assert kinds(c, me).count("missing") == 1 and "missing" not in kinds(c, kid)
+    got = c.post("/api/points", json={"points": []}, headers=jen).json()["notices"]
+    assert got[0]["kind"] == "missing" and got[0]["place"] == "School" and got[0]["name"] == "Kaleb"
+    assert c.get("/api/routines", headers=jen).json()[0]["missing"]
+    report(c, kid, 40.05, 5, 0, lon=-75.05)
+    assert "there" in kinds(c, me) and not c.get("/api/routines", headers=jen).json()[0]["missing"]
+    # Wednesday, already there. Saturday, not a school day.
+    clock(monkeypatch, "2026-09-16")
+    main.check_routines()
+    clock(monkeypatch, "2026-09-19")
+    main.check_routines()
+    assert kinds(c, me).count("missing") == 1
+    assert c.delete(f"/api/routines/{rid}", headers=me).status_code == 403  # made by someone else, and a phone is never an admin
+    assert c.delete(f"/api/routines/{rid}", headers=H).status_code == 200
+
+
+def test_loud_ping(c):
+    c.post("/api/people", json={"name": "Jen"}, headers=H)
+    c.post("/api/people", json={"name": "Pat", "role": "friend", "sees": [1, 2]}, headers=H)
+    me, jen, pat = connect(c, 1), connect(c, 2), connect(c, 3)
+    ring = {"loud": True, "message": "Call me now"}
+    assert c.post("/api/people/2/ping", json=ring, headers=me).status_code == 409  # her app is too old
+    c.post("/api/points", json={"points": [], "app_version": "1.6.0 (300)"}, headers=jen)
+    assert c.post("/api/people/2/ping", json=ring, headers=pat).status_code == 403
+    assert c.post("/api/people/2/ping", headers=me).status_code == 200  # no body: an ordinary ping, as before
+    with socket(c, jen) as ws:
+        ws.receive_json()
+        pid = c.post("/api/people/2/ping", json=ring, headers=me).json()["id"]
+        p = ws.receive_json()["ping"]
+        assert (p["loud"], p["message"], p["from_name"]) == (1, "Call me now", "Brad")
+        assert c.post(f"/api/pings/{pid}/stop", headers=pat).status_code == 404
+        c.post(f"/api/pings/{pid}/stop", headers=me)
+        assert ws.receive_json() == {"type": "ping_stop", "id": pid}
+    # My own phone: only from a browser.
+    c.post("/api/points", json={"points": [], "app_version": "1.6.0 (300)"}, headers=me)
+    assert c.post("/api/people/1/ping", json={"loud": True}, headers=H).status_code == 200
+    assert c.post("/api/people/1/ping", json={"loud": True}, headers=me).status_code == 400
+    assert c.post("/api/people/1/ping", headers=H).status_code == 400
+
+
+def trip_of(c, headers, uid):
+    return next(p for p in c.get("/api/state", headers=headers).json()["people"] if p["id"] == uid)["trip"]
+
+
+def test_trips(c):
+    home = c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100}, headers=H).json()["id"]
+    c.post("/api/people", json={"name": "Jen"}, headers=H)
+    c.post("/api/people", json={"name": "Pat", "role": "friend", "sees": [1]}, headers=H)
+    me, jen, pat = connect(c, 1), connect(c, 2), connect(c, 3)
+    now = int(time.time() * 1000)
+    report(c, me, 40.2, 5, 1)
+    # Started by hand: Pring estimates.
+    t = c.post("/api/trip", json={"place_id": home}, headers=me).json()
+    assert t["name"] == "Home" and t["eta_from"] == "estimate" and 20_000 < t["left_m"] < 40_000 and t["eta"] > now + 600_000
+    assert trip_of(c, jen, 1)["name"] == "Home"
+    hidden = trip_of(c, pat, 1)
+    assert hidden["eta"] and hidden["name"] == "" and hidden["lat"] is None
+    assert [e["note"] for e in c.get("/api/activity", headers=pat).json() if e["kind"] == "trip"] == [None]
+    # Google Maps knows better.
+    nav = {"app": "Google Maps", "since": now, "eta": now + 900_000, "left_m": 22_000}
+    c.post("/api/points", json={"points": [], "nav": nav}, headers=me)
+    assert trip_of(c, jen, 1)["eta"] == now + 900_000 and trip_of(c, jen, 1)["eta_from"] == "navigation"
+    at = int(time.time() * 1000) + 1000
+    c.post("/api/points", json={"points": [{"ts": at, "lat": 40.0001, "lon": -75, "acc": 5}]}, headers=me)
+    assert trip_of(c, jen, 1) is None and kinds(c, jen)[:1] == ["trip_end"]
+    # The same navigation session, still closing: no second trip.
+    c.post("/api/points", json={"points": [], "nav": nav}, headers=me)
+    assert trip_of(c, jen, 1) is None
+    # Navigation started in the other app: trip mode by itself, and off again when it closes far away.
+    nav2 = nav | {"since": now + 5, "eta": now + 1_800_000}
+    c.post("/api/points", json={"points": [], "nav": nav2}, headers=me)
+    assert trip_of(c, jen, 1)["app"] == "Google Maps"
+    c.post("/api/points", json={"points": []}, headers=me)
+    assert trip_of(c, jen, 1) is None and kinds(c, jen).count("trip_end") == 1
+    c.post("/api/points", json={"points": [], "nav": nav | {"since": now + 9}}, headers=me)
+    c.post("/api/points", json={"points": [], "nav": nav | {"since": now + 9, "left_m": 150}}, headers=me)
+    c.post("/api/points", json={"points": []}, headers=me)
+    assert kinds(c, jen).count("trip_end") == 2
+    c.post("/api/trip", json={"lat": 41, "lon": -75, "name": "Airport"}, headers=me)
+    c.post("/api/trip/end", headers=me)
+    assert trip_of(c, me, 1) is None and kinds(c, jen).count("trip_end") == 2
+
+
+def test_speed_alerts(c):
+    c.post("/api/people", json={"name": "Kaleb", "child": True}, headers=H)
+    c.post("/api/people", json={"name": "Ann", "child": True}, headers=H)
+    me, kid, ann = connect(c, 1), connect(c, 2), connect(c, 3)
+    t0 = int(time.time() * 1000) - 1_200_000
+    def drive(who, start, speeds):
+        c.post("/api/points", json={"points": [{"ts": t0 + (start + i) * 15_000, "lat": 40 + (start + i) * .003, "lon": -75, "acc": 5, "speed": v} for i, v in enumerate(speeds)]}, headers=who)
+    drive(kid, 0, [40, 40, 40])
+    assert "speed" not in kinds(c, me)  # nobody asked
+    c.put("/api/people/2", json={"name": "Kaleb", "speed_limit": 31.3}, headers=H)
+    drive(kid, 3, [45, 20, 33, 34, 36])  # one spike, then for real
+    drive(ann, 0, [40, 40, 40])
+    assert kinds(c, me).count("speed") == 1 and kinds(c, kid).count("speed") == 1 and "speed" not in kinds(c, ann)
+    drive(kid, 8, [20] * 22 + [40, 40])
+    assert kinds(c, me).count("speed") == 2
+    c.put("/api/people/2", json={"name": "Kaleb", "speed_limit": 0}, headers=H)
+    drive(kid, 40, [50, 50, 50])
+    assert kinds(c, me).count("speed") == 2
+
+
+def test_check_in_and_messages(c):
+    c.post("/api/people", json={"name": "Jen"}, headers=H)
+    c.post("/api/people", json={"name": "Kaleb", "child": True}, headers=H)
+    c.post("/api/people", json={"name": "Pat", "role": "friend"}, headers=H)
+    me, jen, kid, pat = (connect(c, i) for i in (1, 2, 3, 4))
+    c.post("/api/checkin", json={"message": "At practice"}, headers=kid)
+    e = c.get("/api/activity", headers=jen).json()[0]
+    assert e["kind"] == "checkin" and e["note"] == "At practice" and not c.get("/api/activity", headers=pat).json()
+    assert [n["kind"] for n in c.post("/api/points", json={"points": []}, headers=me).json()["notices"]] == ["checkin"]
+
+    m = c.post("/api/messages", json={"text": "Dinner at 6"}, headers=me).json()
+    assert m["to_user"] is None and m["read"] == []
+    assert c.get("/api/state", headers=jen).json()["unread"] == 1 and c.get("/api/state", headers=pat).json()["unread"] == 0
+    assert not c.get("/api/messages", headers=pat).json()  # a friend is not family
+    assert c.post("/api/points", json={"points": []}, headers=kid).json()["messages"][0]["text"] == "Dinner at 6"
+    c.post("/api/messages/seen", json={"ids": [m["id"]]}, headers=kid)
+    assert not c.post("/api/points", json={"points": []}, headers=kid).json()["messages"]
+    c.post("/api/messages/seen", json={"ids": [m["id"]], "read": True}, headers=jen)
+    assert c.get("/api/messages", headers=me).json()[0]["read"] == [2] and c.get("/api/state", headers=jen).json()["unread"] == 0
+
+    assert c.post("/api/messages", json={"text": "hi", "to": 3}, headers=pat).status_code == 404  # a hidden child can't be written to
+    assert c.post("/api/messages", json={"text": "hi"}, headers=pat).status_code == 400
+    c.post("/api/messages", json={"text": "Secret", "to": 2}, headers=me)
+    assert [x["text"] for x in c.get("/api/messages", headers=jen).json()] == ["Dinner at 6", "Secret"]
+    assert [x["text"] for x in c.get("/api/messages", headers=kid).json()] == ["Dinner at 6"]
+    assert c.put("/api/config", json={"quick_messages": ["Home?", "x" * 81]}, headers=H).status_code == 422
+    assert c.put("/api/config", json={"quick_messages": ["Home?"]}, headers=H).status_code == 200
+
+
+def test_face_pictures(c):
+    c.post("/api/people", json={"name": "Jen"}, headers=H)
+    me, jen = connect(c, 1), connect(c, 2)
+    import base64
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\nxyz").decode()
+    face = lambda: next(p for p in c.get("/api/state", headers=me).json()["people"] if p["id"] == 2)["face"]
+    assert face() is None
+    assert c.put("/api/people/1/face", json={"png": png}, headers=jen).status_code == 403
+    assert c.put("/api/people/2/face", json={"png": base64.b64encode(b"<svg>").decode()}, headers=jen).status_code == 400
+    assert c.put("/api/people/2/face", json={"png": png}, headers=jen).status_code == 200
+    r = c.get(f"/api/people/2/face/{face()}", headers=me)
+    assert r.headers["content-type"] == "image/png" and r.content.endswith(b"xyz")
+    c.put("/api/people/2", json={"name": "Jen", "color": "#000000"}, headers=H)
+    assert face() is None  # drawn again with the new color

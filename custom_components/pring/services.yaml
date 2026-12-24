@@ -9,3 +9,23 @@ location_at:
       required: true
       selector:
         datetime:
+ring:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: pring
+    message:
+      selector:
+        text:
+send_message:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: pring
+    message:
+      required: true
+      selector:
+        text:

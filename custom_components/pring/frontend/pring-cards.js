@@ -56,7 +56,8 @@ class PringCard extends HTMLElement {
     if (p.trip) return `On the way${p.trip.name ? ` to ${p.trip.name}` : ''}${p.trip.eta ? `, arrives ${p.trip.eta_from === 'navigation' ? '' : 'about '}${clock(p.trip.eta)}` : ''}`;
     const s = p.spot; if (!s) return 'Away from saved places';
     if (s.kind === 'moving') { const v = p.fix.speed; return `On the move${v > 1 ? ` at ${p.server.config.units === 'metric' ? Math.round(v * 3.6) + ' km/h' : Math.round(v * 2.23694) + ' mph'}` : ''}`; }
-    return `${s.kind === 'place' ? s.name : 'Stopped'} for ${span(Date.now() - s.since)}`;
+    const home = s.kind === 'place' && p.server.places?.find(x => x.id === s.place_id)?.category === 'home';
+    return home && Date.now() - s.since >= 36e5 ? s.name : `${s.kind === 'place' ? s.name : 'Stopped'} for ${span(Date.now() - s.since)}`;
   }
   async ping(p, loud) {
     const k = `${p.server.id}/${p.id}`; this.busy[k] = loud ? 'Ringing' : 'Sent'; this.draw();

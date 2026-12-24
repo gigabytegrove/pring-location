@@ -6,7 +6,9 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
+import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.CurrentLocationRequest
@@ -50,9 +52,10 @@ private class Gps(c: Context, private val on: (Location) -> Unit) : Locator, Loc
     private val lm = c.getSystemService(LocationManager::class.java)
     private var every = 15_000L
     private var lastGps = 0L
+    private var running = false
 
     override fun start(intervalMs: Long) {
-        every = intervalMs; lm.removeUpdates(this)
+        every = intervalMs; running = true; lm.removeUpdates(this)
         for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER))
             if (p in lm.allProviders) lm.requestLocationUpdates(p, intervalMs, 0f, this, Looper.getMainLooper())
     }
@@ -62,8 +65,12 @@ private class Gps(c: Context, private val on: (Location) -> Unit) : Locator, Loc
         else if (lastGps != 0L && l.elapsedRealtimeNanos - lastGps < every * 3 * 1_000_000) return
         on(l)
     }
-    override fun now() = start(every)
-    override fun stop() = lm.removeUpdates(this)
+    override fun now() {
+        if (running) return start(every)
+        val p = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).firstOrNull { it in lm.allProviders && lm.isProviderEnabled(it) } ?: return
+        LocationManagerCompat.getCurrentLocation(lm, p, null as android.os.CancellationSignal?, { Handler(Looper.getMainLooper()).post(it) }) { l: Location? -> l?.let(on) }
+    }
+    override fun stop() { running = false; lm.removeUpdates(this) }
     override fun onProviderEnabled(p: String) = Unit
     override fun onProviderDisabled(p: String) = Unit
     @Deprecated("Called by Android 9 and older") override fun onStatusChanged(p: String?, s: Int, e: Bundle?) = Unit

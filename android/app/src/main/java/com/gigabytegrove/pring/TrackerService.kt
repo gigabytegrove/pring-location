@@ -10,8 +10,10 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.location.Location
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Handler
@@ -23,6 +25,7 @@ import android.text.format.DateUtils
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -53,6 +56,9 @@ class TrackerService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var interval = 0L
     private var up = false
+    private val rest = Rest()
+    private lateinit var stillness: Stillness
+    private var paused = false; private var checked = 0L; private var asked = false
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -70,26 +76,51 @@ class TrackerService : Service() {
         Notify.clearAttention()
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pring:tracking").apply { acquire() }
         motion = Motion(this) { locator.now(); main.postDelayed({ if (up) locator.now() }, 12_000) }
-        locator = Locator.create(this) { l -> pace.moved(l, SystemClock.elapsedRealtime()); motion.moved(l); Engine.onFix(l); main.post(::retune) }
+        locator = Locator.create(this, ::located)
+        stillness = Stillness(this, rest) { retune(); locator.now() }
         Engine.onConfig = ::retune
-        Engine.fixNow = { main.post { if (up) locator.now() } }
+        Engine.fixNow = { main.post { if (up) { asked = true; locator.now() } } }
+        Engine.uploaded = { main.post(::alive) }
+        ContextCompat.registerReceiver(this, screen, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(net)
         retune(); connect(); main.post(tick)
         Watchdog.schedule(this)
         return START_STICKY
     }
 
+    private fun located(l: Location) {
+        if (!up) return
+        val now = SystemClock.elapsedRealtime()
+        pace.moved(l, now); motion.moved(l); rest.fix(l, now); rest.begin(now)
+        // While resting the clock below reports. Someone who asked gets an answer at once.
+        if (!paused || !rest.resting) Engine.onFix(l) else if (asked) Engine.onFix(rest.report())
+        asked = false; main.post(::retune)
+    }
+
+    /** GPS may pause while the phone lies still, but never in an emergency, and never on the word of a sensor that went silent. */
+    private fun mayPause() = rest.resting && !rest.deaf(SystemClock.elapsedRealtime()) && Engine.store.sosId == null && Crash.until == 0L &&
+        LocationManagerCompat.isLocationEnabled(getSystemService(LocationManager::class.java)) && Access.fineLocation(this)
+
     private fun retune() {
         if (!up) return
-        val want = pace.interval(Engine.store, SystemClock.elapsedRealtime())
-        if (want != interval) { interval = want; locator.start(want) }
+        val want = pace.interval(Engine.store, SystemClock.elapsedRealtime()); val pause = mayPause()
+        if (want != interval || pause != paused) {
+            if (pause && !paused) checked = SystemClock.elapsedRealtime()
+            interval = want; paused = pause
+            if (pause) locator.stop() else { rest.wake(); locator.start(want) }
+        }
         if (connected != null && connected != Engine.store.server) connect() // the server moved to a new address
     }
 
     private val tick = object : Runnable {
         override fun run() {
             if (!up) return
-            retune(); Engine.heartbeat(interval)
+            retune()
+            if (paused) {
+                Engine.onFix(rest.report()); val now = SystemClock.elapsedRealtime()
+                if (now - checked >= Rest.CHECK) { checked = now; locator.now() }
+            }
+            Engine.heartbeat(interval)
             main.postDelayed(this, interval)
         }
     }
@@ -101,14 +132,34 @@ class TrackerService : Service() {
     private var backoff = 1000L
     private val reconnect = Runnable { connect() }
 
+    /** Shows the connection is alive right after an upload, while the radio is on anyway. Pings at their own pace would wake it in between. */
+    private var saidAt = 0L; private var heardAt = 0L
+    private val keep = Runnable { alive() }
+    private fun alive() {
+        if (!up) return
+        val now = SystemClock.elapsedRealtime()
+        main.removeCallbacks(keep); main.postDelayed(keep, 40_000) // proxies drop a connection that is silent for a minute
+        val s = socket ?: return
+        if (saidAt > heardAt && now - saidAt >= 10_000) return connect() // no answer to the last one
+        if (now - saidAt < 10_000) return
+        saidAt = now; s.send(ALIVE)
+    }
+
+    /** The widget is only worth refreshing when someone can see it. */
+    private val screen = object : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { Engine.handler.post { Engine.keepCopy() } } }
+
     private fun connect() {
         main.removeCallbacks(reconnect)
         val server = Engine.store.server ?: return; val token = Engine.store.token ?: return
         if (!up) return
-        socket?.cancel(); connected = server
+        socket?.cancel(); connected = server; saidAt = 0; heardAt = 0
+        main.removeCallbacks(keep); main.postDelayed(keep, 40_000)
         socket = Net.socket(server, token, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { main.post { if (webSocket === socket) backoff = 1000 } }
-            override fun onMessage(webSocket: WebSocket, text: String) { Engine.onMessage(text) }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                main.post { if (webSocket === socket) heardAt = SystemClock.elapsedRealtime() }
+                if (text != ALIVE) Engine.onMessage(text)
+            }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); lost(webSocket, code) }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(webSocket, response?.code ?: 0)
         })
@@ -128,7 +179,8 @@ class TrackerService : Service() {
     override fun onDestroy() {
         if (up) {
             up = false; running = false
-            Engine.onConfig = null; Engine.fixNow = null
+            Engine.onConfig = null; Engine.fixNow = null; Engine.uploaded = null
+            unregisterReceiver(screen); stillness.stop()
             main.removeCallbacksAndMessages(null)
             motion.stop(); locator.stop(); socket?.cancel()
             getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(net)
@@ -138,6 +190,7 @@ class TrackerService : Service() {
     }
 
     companion object {
+        private const val ALIVE = """{"type":"alive"}"""
         @Volatile private var running = false
         /** Starts sharing if everything it needs is in place; otherwise tells the server and the person why not. */
         fun start(c: Context, visible: Boolean = false) {

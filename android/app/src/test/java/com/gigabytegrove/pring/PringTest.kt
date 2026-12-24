@@ -51,6 +51,7 @@ class PringTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (!online) return MockResponse().setResponseCode(503)
                 if (request.path!!.startsWith("/download/")) return MockResponse().setBody(okio.Buffer().write(apk ?: "new build".toByteArray()))
+                if (request.path == "/api/state") return MockResponse().setResponseCode(503) // the offline copy refreshes on its own thread
                 val path = request.path!!; val body = request.body.readUtf8().let { if (it.startsWith("{")) JSONObject(it) else JSONObject() }
                 seen += path to body
                 val r = when {
@@ -141,6 +142,54 @@ class PringTest {
         assertEquals(15_000, p.interval(s, 299_000)); assertEquals(60_000, p.interval(s, 300_000))
         p.moved(fix(2, 40.002), 310_000); assertEquals(15_000, p.interval(s, 311_000))
         s.sosId = "x"; assertEquals(5_000, p.interval(s, 999_000))
+    }
+
+    @Test fun gpsPausesOnlyWhileThePhoneLiesStill() {
+        val r = Rest(); var now = 1_000_000L
+        fun lie(seconds: Int, shake: Float = 0f) { repeat(seconds * 5) { now += 200; r.sample(.02f * (it % 2) + shake, 0f, 9.8f, now) } }
+        fun at(lat: Double, acc: Float = 12f, v: Float = 0f) = r.fix(fix(now, lat).apply { accuracy = acc; speed = v }, now)
+        assertFalse("nothing known yet", r.begin(now))
+        at(40.0); lie(30); at(40.0); assertFalse("too soon", r.begin(now))
+        lie(31); at(40.0001, 8f); assertTrue(r.begin(now))
+        val p = r.report(); assertEquals("the best position measured here", 8f, p.accuracy, 0f); assertEquals(0f, p.speed, 0f)
+        assertTrue("as of now", System.currentTimeMillis() - p.time < 5_000)
+        // GPS wandering a little, or a worse position from Wi-Fi, is not movement and doesn't move the person on the map.
+        assertFalse(at(40.0003, 30f)); assertTrue(r.resting); assertEquals(40.0001, r.report().latitude, 0.0)
+        // Picked up: over at once, and not again before another quiet minute.
+        now += 200; assertTrue(r.sample(.4f, 0f, 9.8f, now)); assertFalse(r.resting); assertFalse(r.begin(now))
+        lie(61); at(40.0001, 8f); assertTrue(r.begin(now))
+        // GPS says otherwise, for example on a very smooth train: believed at once.
+        assertTrue(at(40.01, 10f, 20f)); assertFalse(r.begin(now))
+        // Moving smoothly without a single jolt never starts a rest.
+        repeat(20) { lie(15); at(40.01 + it * .003, 10f, 22f); assertFalse(r.begin(now)) }
+        // No motion sensor, or one that fell asleep, means no pause.
+        lie(10); at(40.2); lie(61); at(40.2); now += Rest.DEAF + 1; assertTrue(r.deaf(now)); assertFalse(r.begin(now))
+        lie(61); at(40.2, 400f); val vague = Rest(); assertFalse(vague.begin(now))
+    }
+
+    /** The whole service: reports keep coming every interval while GPS rests, and it is back at the first movement and for a call for help. */
+    @Test fun reportsGoOnWhileGpsRests() {
+        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        val sm = app.getSystemService(android.hardware.SensorManager::class.java); val sensor = org.robolectric.shadows.ShadowSensor.newInstance(android.hardware.Sensor.TYPE_ACCELEROMETER)
+        shadowOf(sm).addSensor(sensor); val lm = app.getSystemService(android.location.LocationManager::class.java)
+        shadowOf(lm).setProviderEnabled(android.location.LocationManager.GPS_PROVIDER, true); shadowOf(lm).setLocationEnabled(true)
+        val gps = { shadowOf(lm).getLocationRequests(android.location.LocationManager.GPS_PROVIDER).isNotEmpty() }
+        val points = { synchronized(seen) { seen.filter { it.first == "/api/points" }.sumOf { it.second.getJSONArray("points").length() } } }
+        fun pass(seconds: Int, x: Float = 0f, fixes: Boolean = true) { repeat(seconds * 5) {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
+            shadowOf(sm).sendSensorEventToListeners(org.robolectric.shadows.ShadowSensorManager.createSensorEvent(3, android.hardware.Sensor.TYPE_ACCELEROMETER).apply { values[0] = x; values[2] = 9.8f })
+            if (fixes && it % 75 == 74 && gps()) shadowOf(lm).simulateLocation(fix(System.currentTimeMillis(), 40.0).apply { accuracy = 8f; elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+        }; settle() }
+        val service = org.robolectric.Robolectric.buildService(TrackerService::class.java).create().startCommand(0, 1)
+        try {
+            assertTrue(gps()); pass(100); assertFalse("lying still for more than a minute", gps())
+            val before = points(); pass(60, fixes = false); assertTrue("reports go on: ${points() - before}", points() - before >= 3)
+            pass(1, x = 1f); assertTrue("moved", gps())
+            pass(100); assertFalse(gps())
+            Engine.store.sosId = "s"; Engine.onConfig!!(); assertTrue("never in an emergency", gps()); Engine.store.sosId = null; Engine.onConfig!!()
+        } finally { Engine.store.sosId = null; service.destroy() }
+        assertNull(Engine.uploaded)
     }
 
     private fun ask(path: String, method: String = "GET") = Engine.bridge.handle(JSONObject().put("id", 1).put("path", path).put("method", method))

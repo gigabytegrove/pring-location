@@ -37,6 +37,7 @@ class Place:
     icon: str = "star"
     owner: int | None = None
     friends: int = 0
+    category: str = "other"
 
 
 @dataclass

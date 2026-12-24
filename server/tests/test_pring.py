@@ -394,7 +394,7 @@ def test_friends_and_children(c):
 
 
 def test_defaults_and_driving_privacy(c, tmp_path):
-    home = c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100}).json()["id"]
+    home = c.post("/api/places", json={"name": "Office", "lat": 40, "lon": -75, "radius": 100}).json()["id"]
     c.post("/api/people", json={"name": "Jen"})
     c.post("/api/people", json={"name": "Preston", "role": "friend", "speed_limit": 10})
     me, jen, pres = connect(c, 1), connect(c, 2), connect(c, 3)
@@ -479,7 +479,7 @@ def test_place_alerts(c):
     sam = c.post("/api/people", json={"name": "Sam", "child": True}).json()["id"]
     lee = c.post("/api/people", json={"name": "Lee", "role": "friend"}).json()["id"]
     brad, s, l = connect(c, 1), connect(c, sam), connect(c, lee)
-    home = c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100}).json()["id"]
+    home = c.post("/api/places", json={"name": "Pool", "lat": 40, "lon": -75, "radius": 100}).json()["id"]
     school = c.post("/api/places", json={"name": "School", "lat": 41, "lon": -75, "radius": 100}).json()["id"]
     assert c.put(f"/api/places/{school}/alerts", json=[{"target": sam, "arrive": True, "leave": True}], headers=brad).status_code == 200
     assert c.put(f"/api/places/{school}/alerts", json=[{"target": sam, "arrive": True}], headers=l).status_code == 404
@@ -491,7 +491,7 @@ def test_place_alerts(c):
     report(c, s, 41, 3, 24)
     report(c, s, 40.5, 2, 10)
     kinds = [(e["kind"], e["place"]) for e in c.get("/api/activity").json()][::-1]
-    assert kinds == [("leave", "Home"), ("arrive", "School"), ("leave", "School")]
+    assert kinds == [("leave", "Pool"), ("arrive", "School"), ("leave", "School")]
     n = c.post("/api/points", json={"points": []}, headers=brad).json()["notices"]
     assert [(x["kind"], x["name"], x["place"]) for x in n] == [("arrive", "Sam", "School"), ("leave", "Sam", "School")]
     c.post("/api/notices/seen", json={"ids": [x["id"] for x in n]}, headers=brad)
@@ -968,3 +968,161 @@ def test_rescue(c):
     main.db.run("INSERT INTO kv VALUES('https_only','1')")
     rescue.main(["reset-access"])
     assert not main.flag("https_only") and "sign-out-all" in rescue.main([])
+
+
+# ---------------------------------------------------------------- together, home, categories
+
+def family(c, *names):
+    ids = [c.post("/api/people", json={"name": n}).json()["id"] for n in names]
+    return ids, [connect(c, i) for i in ids], connect(c, 1)
+
+
+def at(c, who, lat, minutes=3, ago=0, speed=0, lon=-75):
+    """Standing somewhere for some minutes until `ago` seconds ago."""
+    now = int(time.time() * 1000) - ago * 1000
+    n = int(minutes * 4)
+    return c.post("/api/points", json={"battery": 80, "points": [{"ts": now - (n - i) * 15_000, "lat": lat, "lon": lon, "acc": 5, "speed": speed} for i in range(n + 1)]}, headers=who).json()
+
+
+def move_back(minutes):
+    """As if everything so far had happened earlier."""
+    ms = minutes * MIN
+    for sql in ("UPDATE OR IGNORE points SET ts=ts-?", "UPDATE events SET ts=ts-?"):
+        main.db.run(sql, ms)
+    for p in main.db.all("SELECT * FROM presence"):
+        st = json.loads(p["state"])
+        st["last_ts"] -= ms
+        if st.get("at_end"):
+            st["at_end"] -= ms
+        for k in ("start", "end"):
+            st["spot"][k] -= ms
+        main.db.run("UPDATE presence SET state=? WHERE user_id=?", json.dumps(st), p["user_id"])
+
+
+def news(c, who):
+    n = c.post("/api/points", json={"points": []}, headers=who).json()["notices"]
+    c.post("/api/notices/seen", json={"ids": [x["id"] for x in n]}, headers=who)
+    return [(x["kind"], x["name"], x["place"]) for x in n]
+
+
+def test_one_alert_for_everyone_who_comes_along(c):
+    (jen, kaleb, sharon), (j, k, s), b = family(c, "Jen", "Kaleb", "Sharon")
+    for n, lat in (("Home", 40), ("Mall", 40.2)):
+        c.post("/api/places", json={"name": n, "lat": lat, "lon": -75, "radius": 100})
+    for w in (b, j, k):
+        at(c, w, 40.2)
+    at(c, s, 40)          # Sharon stays home
+    move_back(30)
+    at(c, s, 40)
+    for w in (k, j, b):
+        at(c, w, 40.1, 1, ago=5, speed=20)                    # all on the road, in one car
+    main.db.run("UPDATE notices SET due=1 WHERE due IS NOT NULL"); main.settle()
+    everyone = lambda got, kind, place: len(got) == 1 and got[0][::2] == (kind, place) and sorted(got[0][1].replace(" and ", ", ").split(", ")) == ["Brad", "Jen", "Kaleb"]
+    assert everyone(news(c, s), "leave", "Mall") and news(c, b) == [] and news(c, j) == []
+    move_back(4)
+    at(c, s, 40, 1)
+    at(c, j, 40.0011, 0, ago=110); at(c, b, 40.0011, 0, ago=110)  # 120 m from the door
+    at(c, k, 40.0001, 3)  # Kaleb's phone is the first to notice that they are home
+    assert news(c, s) == []                                   # the others are pulling up: wait
+    at(c, j, 40.0002, 1.5); at(c, b, 40.0002, 1.5)
+    assert everyone(news(c, s), "arrive", "Home")
+    assert news(c, s) == [] and not [x for x in news(c, b) if x[0] == "arrive"] and not [x for x in news(c, j) if x[0] == "arrive"]  # they were there
+    # The list still has everyone.
+    assert sum(e["kind"] == "arrive" for e in c.get("/api/activity").json()) == 3
+
+
+def test_nobody_waits_for_long(c):
+    (jen, kaleb), (j, k), b = family(c, "Jen", "Kaleb")
+    c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100})
+    at(c, b, 40); at(c, j, 40.5); at(c, k, 40.5)
+    move_back(30)
+    at(c, b, 40)
+    at(c, j, 40)                                              # alone: told at once
+    assert news(c, b) == [("arrive", "Jen", "Home")]
+    move_back(30)
+    at(c, b, 40); at(c, j, 40)
+    at(c, k, 40.0015, 0)                                      # someone waiting outside...
+    main.db.run("UPDATE events SET ts=ts-1")
+    main.happened(jen, "arrive", main.now_ms() - 60_000, 1)
+    assert news(c, b) == []
+    main.db.run("UPDATE notices SET due=1 WHERE due IS NOT NULL")  # ...who never comes in
+    main.settle()
+    assert news(c, b) == [("arrive", "Jen", "Home")]
+
+
+def test_staying_home_is_no_reason_to_wait(c):
+    (jen,), (j,), b = family(c, "Jen")
+    c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100})
+    at(c, b, 40); at(c, j, 40)
+    move_back(5)
+    at(c, b, 40, 2, ago=60)
+    at(c, j, 40.004, 1, speed=12)
+    assert news(c, b) == []                                   # Brad's phone hasn't spoken since: he may be in the car
+    assert main.db.one("SELECT COUNT(*) n FROM notices WHERE due IS NOT NULL")["n"] == 1
+    at(c, b, 40, 0)
+    # A report made after Jen left, still inside: he stayed.
+    main.db.run("UPDATE notices SET due=due-20000 WHERE due IS NOT NULL"); main.settle()
+    assert news(c, b) == [("leave", "Jen", "Home")]
+
+
+def test_home_is_fixed(c):
+    (jen,), (j,), b = family(c, "Jen")
+    preston = c.post("/api/people", json={"name": "Preston", "role": "friend"}).json()["id"]
+    p = connect(c, preston)
+    body = lambda n, **k: {"name": n, "lat": 40, "lon": -75, "radius": 100, "friends": True} | k
+    home, gym = c.post("/api/places", json=body("Home")).json()["id"], c.post("/api/places", json=body("Gym", lat=41)).json()["id"]
+    cat = lambda: {x["name"]: x["category"] for x in c.get("/api/state").json()["places"]}
+    assert cat() == {"Home": "home", "Gym": "fitness"}
+    # Family always hears about it, whatever they choose. Friends are not part of that, in either direction.
+    c.put("/api/alerts", json={"places": False}, headers=b)
+    c.put(f"/api/places/{home}/alerts", json=[{"target": jen}, {"target": preston}], headers=b)
+    c.put(f"/api/places/{gym}/alerts", json=[{"target": jen}], headers=b)
+    me = {"id": 1, "role": "family", "prefs": json.dumps({"places": False})}
+    assert main.place_alerts(me, jen, home) == {"arrive": 1, "leave": 1} and not main.place_alerts(me, jen, gym)["arrive"] and not main.place_alerts(me, preston, home)["arrive"]
+    assert c.get("/api/alerts", headers=p).json()["watches"] == []
+    # It stays until another place takes over.
+    assert c.delete(f"/api/places/{home}").status_code == 409 and c.put(f"/api/places/{home}", json=body("Home", category="work")).status_code == 409
+    assert c.put(f"/api/places/{gym}", json=body("Gym", category="nonsense")).status_code == 400
+    own = c.post("/api/places", json=body("My place"), headers=j).json()["id"]
+    assert c.put(f"/api/places/{own}", json=body("My place", category="home"), headers=j).status_code == 403
+    assert c.put(f"/api/places/{own}", json=body("Dr. Patel", category="health"), headers=j).status_code == 200
+    assert c.put(f"/api/places/{gym}", json=body("New house", category="home")).status_code == 200
+    assert cat() == {"Home": "family", "New house": "home", "Dr. Patel": "health"}
+    assert c.delete(f"/api/places/{home}").status_code == 200
+
+
+def test_categories(tmp_path):
+    import re
+    from pathlib import Path
+    from app.db import CATEGORIES, DB, guess_category
+    js = (Path(main.__file__).parent.parent / "static/family.js").read_text()
+    js = js[js.index("CATEGORIES = {"):js.index("/* Plain symbols")]
+    assert re.findall(r"(\w+): \['", js) == list(CATEGORIES)
+    for name, want in (("Dr. Patel", "health"), ("Walmart", "store"), ("Grandma's house", "family"), ("Lincoln High School", "school"), ("Xyz", "other"), ("CVS Pharmacy", "health")):
+        assert guess_category(name) == want, name
+    # Places from before get one, and exactly one of them is Home.
+    d = DB(tmp_path / "x.db")
+    d.run("INSERT INTO users(id,name,admin,color,created) VALUES(1,'Brad',1,'#000000',1)")
+    for n, i in (("Grandma's house", "home"), ("Home", "home"), ("Target", "star"), ("Main St", "tooth")):
+        d.run("INSERT INTO places(name,lat,lon,radius,icon) VALUES(?,1,1,100,?)", n, i)
+    d.run("ALTER TABLE places DROP COLUMN category")
+    d.c.close()
+    d = DB(tmp_path / "x.db")
+    assert {p["name"]: p["category"] for p in d.all("SELECT * FROM places")} == {"Grandma's house": "family", "Home": "home", "Target": "store", "Main St": "health"}
+
+
+def test_connections_are_kept_alive(c, monkeypatch):
+    phone = connect(c, 1)
+    with socket(c, phone) as ws:
+        ws.receive_json()
+        ws.send_text('{"type":"alive"}')
+        assert ws.receive_json() == {"type": "alive"}
+        with socket(c, phone) as again:  # the phone came back on another network: the old connection goes
+            again.receive_json()
+            from starlette.websockets import WebSocketDisconnect
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
+    monkeypatch.setattr(main, "ALIVE_S", 0.1)
+    with socket(c, {"Origin": "http://testserver"}) as ws:  # a quiet screen hears something before a proxy gives up on it
+        while ws.receive_json()["type"] != "alive":
+            pass

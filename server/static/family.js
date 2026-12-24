@@ -47,6 +47,12 @@ export const PLACE_ICONS = {
   heart: ['Favorite', '<path d="M12 21C5 15.5 2 12 2 8c0-3 2.3-5 5-5 2 0 4 1 5 3 1-2 3-3 5-3 2.7 0 5 2 5 5 0 4-3 7.5-10 13z"/>'],
   star: ['Other', '<path d="M12 2l3 6.7 7.3.8-5.5 4.9 1.6 7.2L12 17.9l-6.4 3.7 1.6-7.2L1.7 9.5 9 8.7z"/>'],
 };
+/* What a place is for: name, and the icon it gets by itself. The server checks these keys (CATEGORIES in db.py). */
+export const CATEGORIES = {
+  home: ['Home', 'home'], family: ['Family and friends', 'friends'], health: ['Doctors and health', 'stethoscope'], school: ['School and childcare', 'school'], work: ['Work', 'work'],
+  store: ['Stores', 'shopping-cart'], food: ['Food and drink', 'food'], fitness: ['Sports and fitness', 'gym'], outdoors: ['Parks and outdoors', 'park'], worship: ['Worship', 'church'],
+  services: ['Banks and services', 'bank'], travel: ['Travel', 'airplane'], fun: ['Fun and entertainment', 'ticket'], other: ['Other', 'star'],
+};
 /* Plain symbols for people who don't want a character. 24 px, solid. */
 export const SYMBOLS = {
   person: ['Person', '<circle cx="12" cy="7.5" r="4.5"/><path d="M3 21c0-5 4-7.5 9-7.5s9 2.5 9 7.5z"/>'],

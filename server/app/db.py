@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -104,6 +105,38 @@ ICON_WORDS = {
 }
 
 
+# What a place is for. "home" is special: the family has exactly one, see place_alerts() in main.py.
+CATEGORIES = {  # category -> the icons that say so, and words in a name that do
+    "home": ("home", ""),
+    "family": ("friends house house-line building-apartment buildings farm barn users-three", "grandma grandpa nana papa friend friends mom dad aunt uncle"),
+    "health": ("doctor hospital first-aid tooth stethoscope pill", "doctor doctors dr hospital clinic dentist dental orthodontist pharmacy pediatrics pediatrician therapy urgent medical cvs walgreens"),
+    "school": ("school graduation-cap student chalkboard-teacher books backpack baby baby-carriage", "school college university daycare class kindergarten academy library preschool"),
+    "work": ("work warehouse factory building-office briefcase desktop", "work office job floor warehouse"),
+    "store": ("shop storefront shopping-cart shopping-bag basket t-shirt", "store market mall grocery shop walmart target costco supermarket aldi kroger"),
+    "food": ("food fork-knife coffee pizza hamburger ice-cream beer-stein wine bread", "restaurant cafe coffee diner pizza starbucks mcdonalds bar grill"),
+    "fitness": ("gym barbell soccer-ball basketball football baseball tennis-ball golf swimming-pool person-simple-swim bowling-ball boxing-glove", "gym fitness ymca pool soccer practice field"),
+    "outdoors": ("park tree tree-evergreen tree-palm mountains campfire tent waves island binoculars boat anchor fish horse", "park playground trail lake beach camp"),
+    "worship": ("church mosque synagogue cross star-of-david star-and-crescent", "church temple mosque synagogue chapel"),
+    "services": ("bank police-car gavel mailbox scissors wrench hammer washing-machine paw-print garage gas-pump charging-station", "bank salon barber garage mechanic vet laundry post"),
+    "travel": ("airplane airplane-tilt train bus taxi car car-profile bicycle motorcycle road-horizon bed", "airport station hotel motel"),
+    "fun": ("ticket film-slate music-notes guitar mask-happy game-controller", "cinema theater theatre movies museum zoo arcade"),
+    "other": ("star heart flag map-pin gift cake key", ""),
+}
+
+
+def words_of(name: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", name.lower().replace("'s", "").replace("’s", "")))
+
+
+def guess_category(name: str, icon: str | None = None) -> str:
+    """From the icon somebody chose, or else from the name. Never "home": that is somebody's decision."""
+    by_icon = next((c for c, (icons, _) in CATEGORIES.items() if icon in icons.split()), "other")
+    if by_icon not in ("other", "home"):
+        return by_icon
+    known = next((c for c, (_, w) in CATEGORIES.items() if words_of(name) & set(w.split())), None)
+    return known or ("family" if by_icon == "home" else "other")
+
+
 def guess_icon(name: str) -> str:
     words = set(name.lower().replace("'s", "").split())
     return next((icon for icon, known in ICON_WORDS.items() if words & set(known.split())), "star")
@@ -186,6 +219,16 @@ class DB:
             self.c.execute("ALTER TABLE places ADD COLUMN owner INTEGER REFERENCES users(id) ON DELETE SET NULL")
             # Who made the older ones wasn't recorded, so they belong to the first admin.
             self.c.execute("UPDATE places SET owner=(SELECT MIN(id) FROM users WHERE admin=1)")
+        if "category" not in columns("places"):
+            self.c.execute("ALTER TABLE places ADD COLUMN category TEXT NOT NULL DEFAULT 'other'")
+            rows = self.c.execute("SELECT id,name,icon FROM places ORDER BY id").fetchall()
+            homes = [(i, n) for i, n, icon in rows if "home" in words_of(n) or (icon == "home" and "'" not in n and "’" not in n and guess_category(n) == "other")]
+            home = min(homes, key=lambda x: (x[1].strip().lower() != "home", "'" in x[1] or "’" in x[1], x[0]), default=None)
+            for pid, name, icon in rows:
+                self.c.execute("UPDATE places SET category=? WHERE id=?", ("home" if home and pid == home[0] else guess_category(name, icon), pid))
+        for name, kind in (("due", "INTEGER"), ("others", "TEXT NOT NULL DEFAULT '[]'")):  # held back until everyone who came along is in, see settle()
+            if name not in columns("notices"):
+                self.c.execute(f"ALTER TABLE notices ADD COLUMN {name} {kind}")
 
         # Since 1.6.1 things are on until someone turns them off. Places where someone already chose their alerts keep that choice.
         if not self.c.execute("SELECT 1 FROM kv WHERE key='defaults_on'").fetchone():

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -23,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from . import VERSION, access, backup, settings
-from .db import AVATARS, COLORS, DB, check_password, digest, guess_icon, hash_password, now_ms
+from .db import AVATARS, CATEGORIES, COLORS, DB, check_password, digest, guess_category, guess_icon, hash_password, now_ms, words_of
 from .events import movement
 from .hub import Client, Hub
 from .settings import Config
@@ -114,7 +115,7 @@ async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(
         timeout=15, follow_redirects=True,
         headers={"User-Agent": f"Pring/{VERSION} (self-hosted; +https://github.com/gigabytegrove/pring-location)"})
-    tasks = [asyncio.create_task(janitor()), asyncio.create_task(every_minute())]
+    tasks = [asyncio.create_task(janitor()), asyncio.create_task(every_minute()), asyncio.create_task(keep_settling())]
     yield
     for t in tasks:
         t.cancel()
@@ -482,8 +483,14 @@ PREFS = ("places", *dict.fromkeys(PREF_FOR.values()))
 GROWN_UPS = ("missing", "there", "speed")  # not shown to children or friends
 
 
+def is_home(place_id: int | None) -> bool:
+    return db.one("SELECT 1 FROM places WHERE id=? AND category='home'", place_id) is not None
+
+
 def place_alerts(viewer: dict, target: int, place_id: int) -> dict:
     """Whether this person hears when that one comes and goes here. Within the family, yes, until they turn it off."""
+    if is_home(place_id) and viewer["role"] == "family" and not is_friend(target):
+        return {"arrive": 1, "leave": 1}  # coming home and leaving home is always told within the family
     if not json.loads(viewer["prefs"]).get("places", True):
         return {"arrive": 0, "leave": 0}
     usual = int(viewer["role"] == "family" and not is_friend(target))
@@ -507,8 +514,109 @@ def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: s
             if wants and kind in ("trip_end", "there") and place_id and place_alerts(u, uid, place_id)["arrive"]:
                 wants = False  # the arrival alert already says so
         if wants and uid in visible(u["id"]) and (shown := may_know(e, u["id"])):
-            db.run("INSERT INTO notices(event_id,to_user) VALUES(?,?)", eid, u["id"])
-            hub.send({"type": "notice", "notice": shown}, user_id=u["id"], kind="device")
+            if kind in RIDE_EVENTS and told_already(e, u["id"]):
+                continue
+            hold = HOLD_MS.get(kind)
+            db.run("INSERT INTO notices(event_id,to_user,due) VALUES(?,?,?)", eid, u["id"], now_ms() + hold if hold else None)
+            if not hold:
+                hub.send({"type": "notice", "notice": shown}, user_id=u["id"], kind="device")
+    if kind in HOLD_MS:
+        settle()
+
+
+# ---------------------------------------------------------------- travelling together: one alert for the whole car
+
+HOLD_MS = {"arrive": 120_000, "leave": 90_000}  # at most this long, and only while someone who seems to be along isn't in yet
+RIDE_EVENTS = ("speed", "trip", "trip_end")
+ALONG_M = 250
+SAME_MOMENT_MS = 180_000
+settling = threading.Lock()
+
+
+def last_fix(uid: int) -> dict | None:
+    return db.one("SELECT ts,lat,lon,COALESCE(speed,0) AS speed FROM points WHERE user_id=? ORDER BY ts DESC LIMIT 1", uid)
+
+
+def side_by_side(a: int, b: int) -> bool:
+    """Their phones are in the same spot, allowing for the road covered between one phone reporting and the other."""
+    x, y = last_fix(a), last_fix(b)
+    if not x or not y or now_ms() - min(x["ts"], y["ts"]) > SAME_MOMENT_MS:
+        return False
+    return distance_m(x["lat"], x["lon"], y["lat"], y["lon"]) <= ALONG_M + max(x["speed"], y["speed"]) * min(120, abs(x["ts"] - y["ts"]) / 1000)
+
+
+def riding_with(a: int, b: int) -> bool:
+    return side_by_side(a, b) and min(last_fix(a)["speed"], last_fix(b)["speed"]) > 2
+
+
+def told_already(e: dict, viewer: int) -> bool:
+    """The viewer sits in the same car, or just heard the same about someone else in it."""
+    if riding_with(e["user_id"], viewer):
+        return True
+    return any(side_by_side(e["user_id"], x["user_id"]) for x in db.all(
+        """SELECT DISTINCT e.user_id FROM events e JOIN notices n ON n.event_id=e.id WHERE n.to_user=? AND e.kind=? AND e.user_id<>? AND e.ts>?
+           AND e.place_id IS ? AND (e.kind='speed' OR e.note IS ?)""", viewer, e["kind"], e["user_id"], e["ts"] - 600_000, e["place_id"], e["note"]))
+
+
+def may_follow(e: dict, uid: int, place: dict, since: int) -> bool:
+    """Could this person be about to do the same, having come along? since: when the first one was noticed."""
+    r, f = db.one("SELECT state FROM presence WHERE user_id=?", uid), last_fix(uid)
+    ph = db.one("SELECT last_seen FROM phones WHERE user_id=?", uid)
+    if not r or not f or not ph or now_ms() - ph["last_seen"] > 900_000:
+        return False
+    st, away = json.loads(r["state"]), distance_m(f["lat"], f["lon"], place["lat"], place["lon"]) - place["radius"]
+    if e["kind"] == "leave":  # still counted as there: wait for one newer report, and see whether it is outside
+        return st.get("at") == e["place_id"] and (f["ts"] < since or away > 0)
+    spot = st.get("spot")
+    return st.get("at") != e["place_id"] and away <= ALONG_M and (not spot or spot["start"] >= e["ts"] - SAME_MOMENT_MS)
+
+
+def settle():
+    """Sends the arrivals and departures that were held back, as one alert per place instead of one per person."""
+    with settling:
+        groups: dict[tuple, list[dict]] = {}
+        for n in db.all("SELECT e.*, n.to_user, n.due FROM notices n JOIN events e ON e.id=n.event_id WHERE n.due IS NOT NULL AND n.delivered IS NULL ORDER BY e.ts, e.id"):
+            groups.setdefault((n["to_user"], n["kind"], n["place_id"]), []).append(n)
+        for (viewer, kind, pid), g in groups.items():
+            now, place = now_ms(), db.one("SELECT * FROM places WHERE id=?", pid)
+            me = db.one("SELECT id,role,prefs FROM users WHERE id=?", viewer)
+            first, inside = min(n["due"] for n in g), {n["user_id"] for n in g}
+            if place and now < first:
+                others = {u for u in visible(viewer) - inside if u == viewer or place_alerts(me, u, pid)[kind]}
+                if any(may_follow(g[0], u, place, first - HOLD_MS[kind]) for u in others):
+                    continue
+            mine = [x["ts"] for x in db.all("SELECT ts FROM events WHERE user_id=? AND kind=? AND place_id IS ? AND ts>?", viewer, kind, pid, now - 2 * 3_600_000)]
+            news = {n["user_id"]: n for n in g if not ((any(abs(n["ts"] - t) <= SAME_MOMENT_MS for t in mine) if kind == "arrive"
+                                                       else mine and side_by_side(viewer, n["user_id"])))}  # the viewer was along
+            lead, *rest = [n["id"] for n in news.values()] or [None]
+            with db.tx():
+                for n in g:
+                    db.run("UPDATE notices SET due=NULL, others=?, delivered=? WHERE event_id=? AND to_user=?",
+                           json.dumps([i for i in news if i != n["user_id"]] if n["id"] == lead else []), None if n["id"] == lead else now, n["id"], viewer)
+            if lead and (shown := waiting_notice(news[next(iter(news))] | {"others": json.dumps(list(news)[1:])}, viewer)):
+                hub.send({"type": "notice", "notice": shown}, user_id=viewer, kind="device")
+
+
+def names(uids: list[int]) -> str:
+    n = [u["name"] for i in uids if (u := db.one("SELECT name FROM users WHERE id=?", i))]
+    return " and ".join(filter(None, (", ".join(n[:-1]), n[-1]))) if n else "?"
+
+
+def waiting_notice(e: dict, viewer: int) -> dict | None:
+    """As may_know(), with everyone who came along in the name: "Brad, Jennifer and Kaleb"."""
+    shown = may_know(e, viewer)
+    if shown and (also := json.loads(e["others"])):
+        shown["name"] = names([e["user_id"], *also])
+    return shown
+
+
+async def keep_settling():
+    while True:
+        await asyncio.sleep(5)
+        try:
+            await asyncio.to_thread(settle)
+        except Exception:
+            log.exception("Held alerts could not be sent; trying again")
 
 
 def may_know(e: dict, viewer: int | None) -> dict | None:
@@ -526,7 +634,7 @@ def help_contacts(uid: int) -> list[dict]:
 
 def phone_sync(uid: int) -> dict:
     """Everything a phone must know. Sent on every upload too, so a dropped socket loses nothing."""
-    waiting = db.all("""SELECT e.* FROM notices n JOIN events e ON e.id=n.event_id WHERE n.to_user=? AND n.delivered IS NULL
+    waiting = db.all("""SELECT e.*, n.others FROM notices n JOIN events e ON e.id=n.event_id WHERE n.to_user=? AND n.delivered IS NULL AND n.due IS NULL
                         AND e.ts>? ORDER BY e.ts LIMIT 20""", uid, now_ms() - 2 * 3_600_000)
     cfg, app = public_config(db.config()), offer(uid)
     ph = db.one("SELECT up_ask,app_version FROM phones WHERE user_id=?", uid)
@@ -535,7 +643,7 @@ def phone_sync(uid: int) -> dict:
     if is_friend(uid):
         cfg["driving_reports"] = False  # their phone doesn't even collect them
     return {"config": cfg, "sos": active_sos(uid), "app": app,
-            "notices": [n for e in waiting if (n := may_know(e, uid))], "contacts": help_contacts(uid),
+            "notices": [n for e in waiting if (n := waiting_notice(e, uid))], "contacts": help_contacts(uid),
             "messages": db.all("""SELECT m.id,m.ts,m.from_user,m.from_name,m.to_user,m.text FROM message_receipts r JOIN messages m ON m.id=r.message_id
                                   WHERE r.user_id=? AND r.delivered IS NULL AND m.ts>? ORDER BY m.id LIMIT 20""", uid, now_ms() - DAY),
             "pings": db.all("SELECT id,from_name,created,loud,message FROM pings WHERE to_user=? AND delivered IS NULL AND created>?",
@@ -1094,6 +1202,7 @@ def upload(b: Upload, who: Who = Depends(phone)):
         happened(uid, "back", now)
     if b.gps in ("off", "no_permission") and before["gps"] not in ("off", "no_permission", None):
         happened(uid, "location_off", now)
+    settle()
     push_person(uid)
     return phone_sync(uid)
 
@@ -1442,6 +1551,7 @@ class PlaceIn(BaseModel):
     radius: float = Field(100, ge=30, le=5000)
     icon: str | None = Field(None, pattern="^[a-z0-9-]{2,40}$")
     friends: bool = False  # may friends see its name?
+    category: str | None = None  # None: work it out, or leave it as it is
 
 
 PLACE_KINDS = {  # OpenStreetMap types -> our icons
@@ -1451,6 +1561,9 @@ PLACE_KINDS = {  # OpenStreetMap types -> our icons
     "fast_food": "food", "pub": "food", "bar": "food", "fitness_centre": "gym", "sports_centre": "gym", "stadium": "gym",
     "pitch": "gym", "park": "park", "playground": "park", "nature_reserve": "park", "beach": "park", "hospital": "doctor",
     "clinic": "doctor", "doctors": "doctor", "dentist": "doctor", "pharmacy": "doctor", "place_of_worship": "church"}
+OSM_CATEGORY = {"bank": "services", "post_office": "services", "hairdresser": "services", "fuel": "services", "car_repair": "services", "veterinary": "services",
+                "townhall": "services", "aerodrome": "travel", "station": "travel", "hotel": "travel", "motel": "travel", "cinema": "fun", "theatre": "fun",
+                "museum": "fun", "zoo": "fun", "theme_park": "fun", "house": "family", "residential": "family", "apartments": "family"}
 searches: dict[str, tuple[float, list]] = {}
 search_gate = asyncio.Lock()
 search_last = 0.0
@@ -1540,7 +1653,8 @@ def search_result(x: dict) -> dict:
     reach = max(distance_m(south, lon, north, lon), distance_m(lat, west, lat, east)) / 2
     icon = PLACE_KINDS.get(x.get("type", "")) or ("shop" if x.get("category") == "shop" else "work" if x.get("category") == "office" else None)
     return {"name": name[:40], "detail": detail or x["display_name"], "lat": lat, "lon": lon,
-            "radius": round(min(500, max(80, reach * 1.1)) / 10) * 10, "icon": icon}
+            "radius": round(min(500, max(80, reach * 1.1)) / 10) * 10, "icon": icon,
+            "category": OSM_CATEGORY.get(x.get("type", "")) or guess_category(name, icon)}
 
 
 def need_place(pid: int, who: Who):
@@ -1548,8 +1662,23 @@ def need_place(pid: int, who: Who):
     p = db.one("SELECT owner FROM places WHERE id=?", pid)
     if not p:
         raise HTTPException(404, "No such place")
-    if who.friend or (not who.admin and p["owner"] != who.user_id):
+    if who.friend or (not who.admin and (p["owner"] != who.user_id or (is_home(pid) and not need_person(who.user_id)["admin"]))):
         raise HTTPException(403, "Only an admin or the person who added this place can change it")
+
+
+def pick_category(b: PlaceIn, who: Who, pid: int | None = None) -> str:
+    """Checks the choice, and moves the family's one Home if this place becomes it."""
+    if b.category is None:
+        return db.one("SELECT category FROM places WHERE id=?", pid)["category"] if pid else guess_category(b.name, b.icon)
+    if b.category not in CATEGORIES:
+        raise HTTPException(400, "No such category")
+    if pid and is_home(pid) and b.category != "home":
+        raise HTTPException(409, "The family needs a Home. Make another place Home first, then this one can change.")
+    if b.category == "home" and not (pid and is_home(pid)):
+        if not who.admin:
+            raise HTTPException(403, "Only an admin can choose the family's Home")
+        db.run("UPDATE places SET category='family' WHERE category='home' AND id IS NOT ?", pid)
+    return b.category
 
 
 def places_changed():
@@ -1561,8 +1690,11 @@ def places_changed():
 def add_place(b: PlaceIn, who: Who = Depends(person)):
     if who.friend:
         raise HTTPException(403, "Only family can add places")
-    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon,owner,friends) VALUES(?,?,?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
-                 b.icon or guess_icon(b.name), who.user_id, b.friends).lastrowid
+    category = pick_category(b, who)
+    if who.admin and b.category is None and "home" in words_of(b.name) and not db.one("SELECT 1 FROM places WHERE category='home'"):
+        category = "home"
+    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon,owner,friends,category) VALUES(?,?,?,?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
+                 b.icon or guess_icon(b.name), who.user_id, b.friends, category).lastrowid
     places_changed()
     return {"id": pid}
 
@@ -1570,8 +1702,8 @@ def add_place(b: PlaceIn, who: Who = Depends(person)):
 @app.put("/api/places/{pid}")
 def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
     need_place(pid, who)
-    if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon), friends=? WHERE id=?",
-                  b.name.strip(), b.lat, b.lon, b.radius, b.icon, b.friends, pid).rowcount:
+    if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon), friends=?, category=? WHERE id=?",
+                  b.name.strip(), b.lat, b.lon, b.radius, b.icon, b.friends, pick_category(b, who, pid), pid).rowcount:
         raise HTTPException(404, "No such place")
     places_changed()
     return {"ok": True}
@@ -1580,6 +1712,8 @@ def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
 @app.delete("/api/places/{pid}")
 def delete_place(pid: int, who: Who = Depends(person)):
     need_place(pid, who)
+    if is_home(pid):
+        raise HTTPException(409, "Home can't be deleted. Make another place Home first.")
     db.run("DELETE FROM places WHERE id=?", pid)
     places_changed()
     return {"ok": True}
@@ -1735,6 +1869,7 @@ def end_sos(sid: str, who: Who = Depends(person)):
 # ---------------------------------------------------------------- live socket
 
 RECHECK_S = 120
+ALIVE_S = 25
 
 
 @app.websocket("/api/ws")
@@ -1749,6 +1884,9 @@ async def ws(sock: WebSocket):
     await sock.accept()
     view = who.kind != "device" or sock.query_params.get("view") == "1"
     c = Client(who.user_id, who.kind, who.token, view)
+    if not view:  # a phone has one of these; an older one is a connection it lost without us hearing about it
+        for old in [o for o in hub.clients if o.token == who.token and not o.view]:
+            old.queue.put_nowait(None) if not old.queue.full() else hub.clients.discard(old)
     hub.clients.add(c)
 
     async def pump():
@@ -1757,8 +1895,12 @@ async def ws(sock: WebSocket):
             await sock.send_json(first)
         while True:
             try:
-                msg = await asyncio.wait_for(c.queue.get(), max(0.0, check_at - time.monotonic()))
+                left = max(0.0, check_at - time.monotonic())
+                msg = await asyncio.wait_for(c.queue.get(), min(left, ALIVE_S) if view else left)
             except asyncio.TimeoutError:  # an open connection doesn't outlive its sign-in
+                if time.monotonic() < check_at:  # proxies close connections that are silent for a minute
+                    await sock.send_json({"type": "alive"})
+                    continue
                 if not await asyncio.to_thread(resolve, token):
                     break
                 check_at = time.monotonic() + RECHECK_S
@@ -1768,7 +1910,7 @@ async def ws(sock: WebSocket):
             # Phones only need commands; positions would just wake their radio.
             if view and msg["type"] in ("ping", "ping_stop", "notice", "update"):
                 continue  # the phone's command socket handles ringing
-            if not view and msg["type"] not in ("ping", "ping_stop", "sos", "state", "notice", "update", "message"):
+            if not view and msg["type"] not in ("ping", "ping_stop", "sos", "state", "notice", "update", "message", "alive"):
                 continue
             if not view and msg["type"] in ("state", "update"):
                 for m in await asyncio.to_thread(phone_messages, who.user_id):
@@ -1779,8 +1921,9 @@ async def ws(sock: WebSocket):
         await sock.close(1012 if still_valid else 4401)
 
     async def drain():
-        while (await sock.receive())["type"] != "websocket.disconnect":
-            pass
+        while (m := await sock.receive())["type"] != "websocket.disconnect":
+            if not view and "alive" in (m.get("text") or "") and c.queue.empty():
+                c.queue.put_nowait({"type": "alive"})  # a phone asks if we're still there
 
     tasks = [asyncio.create_task(pump()), asyncio.create_task(drain())]
     try:

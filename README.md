@@ -4,13 +4,16 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 
 ![The map with one person's last 24 hours](docs/map.png)
 
+![The map on a phone, and the icon picker](docs/phone.png)
+
 (Sample data.)
 
+- **Family icons:** everyone picks a face or an animal and a color, and places get icons too
 - **Live map** with who is where, how long they have been there, speed, battery and accuracy
 - **Last 24 hours** of movement on the map, with a timeline of stops, durations and trips
 - **Any moment:** drag the time bar, or pick a date and time, to see where someone was
-- **Ping:** rings a person's phone, fetches a fresh location, and shows when they answer
-- **Call for help:** one button, one confirmation. Sounds an alarm on every other phone, even on silent, until someone reacts
+- **Ping:** a button on every family member's card. It rings a person's phone, fetches a fresh location, and shows when they answer
+- **Call for help:** one button, one confirmation, in the app and in the browser. Sounds an alarm on every other phone, even on silent, until someone reacts
 - **15-second updates,** changed on the server and applied to phones within moments
 
 ## Install
@@ -90,7 +93,7 @@ git pull
 docker compose run --rm --build apk && docker compose up -d --build pring
 ```
 
-Phones update by opening `https://your-server/download/pring.apk`. Raise `versionCode` in `android/app/build.gradle.kts` when you change the app.
+Existing data is upgraded on first start. Phones update by opening `https://your-server/download/pring.apk`. Raise `versionCode` in `android/app/build.gradle.kts` when you change the app.
 
 Back up `data/` (everything) and `signing/` (the app's signing key), with the server stopped. If you lose the key, phones must uninstall the app before they can install a new build.
 
@@ -111,4 +114,4 @@ docker run --rm -v "$PWD:/w" -w /w python:3.13 \
 
 ## Third-party parts
 
-Leaflet (BSD-2-Clause) and the Atkinson Hyperlegible typeface (SIL Open Font License) are included; their licenses are next to the files. Map data © OpenStreetMap contributors.
+Leaflet (BSD-2-Clause) and the Fredoka and Nunito typefaces (SIL Open Font License) are included; their licenses are next to the files. Map data © OpenStreetMap contributors.

@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import VERSION, settings
-from .db import DB, check_password, digest, hash_password, now_ms
+from .db import AVATARS, COLORS, DB, check_password, digest, guess_icon, hash_password, now_ms
 from .hub import Client, Hub
 from .settings import Config
 from .tracking import Fix, Place, StayTracker, locate, timeline
@@ -29,7 +29,6 @@ DAY = 86_400_000
 SESSION_MS = 90 * DAY
 PAIR_MS = 30 * 60_000
 PING_TTL_MS = 10 * 60_000
-COLORS = ["#0B7A75", "#C2571A", "#5B4FC7", "#B8327A", "#2F6FB5", "#5C7F1E", "#8A5A2B", "#7A3E9D"]
 
 db: DB
 hub = Hub()
@@ -211,7 +210,7 @@ def load_fixes(uid: int, start: int, end: int, max_acc: float) -> list[Fix]:
 
 def person_state(uid: int, cfg: Config | None = None) -> dict | None:
     cfg = cfg or db.config()
-    u = db.one("SELECT id,name,color FROM users WHERE id=?", uid)
+    u = db.one("SELECT id,name,color,avatar FROM users WHERE id=?", uid)
     if not u:
         return None
     ph = db.one("SELECT * FROM phones WHERE user_id=?", uid) or {}
@@ -312,6 +311,7 @@ def save_presence(uid, tracker: StayTracker, left, last_ts):
 
 Name = Field(min_length=1, max_length=40)
 Username = Field(min_length=2, max_length=40, pattern=r"^[A-Za-z0-9._@-]+$")
+Avatar = Field(None, pattern=r"^[a-z]{2,12}(-[1-5])?$")
 Password = Field(min_length=10, max_length=200)
 
 
@@ -349,8 +349,8 @@ def setup(b: Setup, request: Request, response: Response):
             raise HTTPException(409, "Setup is already done")
         if not secrets.compare_digest(r["value"], tidy_code(b.code)):
             raise HTTPException(403, "That setup code is wrong. Find it in the server's log.")
-        uid = db.run("INSERT INTO users(name,username,pw_hash,admin,color,created) VALUES(?,?,?,1,?,?)",
-                     b.name.strip(), b.username, pw, COLORS[0], now_ms()).lastrowid
+        uid = db.run("INSERT INTO users(name,username,pw_hash,admin,color,avatar,created) VALUES(?,?,?,1,?,?,?)",
+                     b.name.strip(), b.username, pw, COLORS[0], AVATARS[0], now_ms()).lastrowid
         db.run("DELETE FROM kv WHERE key='setup_code'")
     start_session(request, response, uid)
     return {"ok": True}
@@ -405,6 +405,19 @@ def change_password(b: PasswordChange, who: Who = Depends(person)):
     return {"ok": True}
 
 
+class Look(BaseModel):
+    avatar: str = Field(pattern=r"^[a-z]{2,12}(-[1-5])?$")
+    color: str = Field(pattern="^#[0-9A-Fa-f]{6}$")
+
+
+@app.put("/api/me/look")
+def change_look(b: Look, who: Who = Depends(person)):
+    """Everyone may pick their own icon and color, from the phone or a browser."""
+    db.run("UPDATE users SET avatar=?, color=? WHERE id=?", b.avatar, b.color, who.user_id)
+    push_person(who.user_id)
+    return {"ok": True}
+
+
 class CodeRequest(BaseModel):
     origin: str = Field(pattern=r"^https?://[^\s/]+$", max_length=255)
 
@@ -424,7 +437,7 @@ def pair_code(uid: int, b: CodeRequest, who: Who = Depends(signed_in)):
     link = f"{server}/pair#{code}"
     return {"code": code, "server": server, "link": link, "minutes": PAIR_MS // 60_000,
             "app_link": "pring://pair?" + urlencode({"server": server, "code": code}),
-            "qr": segno.make(link, error="m").svg_data_uri(scale=6, border=2, dark="#12262B")}
+            "qr": segno.make(link, error="m").svg_data_uri(scale=6, border=2, dark="#24305E")}
 
 
 @app.post("/api/ha/pair-code")
@@ -577,11 +590,12 @@ class PersonIn(BaseModel):
     username: str | None = Field(None, min_length=2, max_length=40, pattern=r"^[A-Za-z0-9._@-]+$")
     password: str | None = Field(None, min_length=10, max_length=200)
     admin: bool = False
+    avatar: str | None = Avatar
 
 
 @app.get("/api/people")
 def people(who: Who = Depends(admin)):
-    return db.all("SELECT id,name,username,admin,color,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
+    return db.all("SELECT id,name,username,admin,color,avatar,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
 
 
 @app.post("/api/people")
@@ -594,8 +608,9 @@ def add_person(b: PersonIn, who: Who = Depends(admin)):
         raise HTTPException(409, "That username is taken")
     n = db.one("SELECT COUNT(*) n FROM users")["n"]
     color = b.color if "color" in b.model_fields_set else COLORS[n % len(COLORS)]
-    uid = db.run("INSERT INTO users(name,username,pw_hash,admin,color,created) VALUES(?,?,?,?,?,?)", b.name.strip(),
-                 b.username, hash_password(b.password) if b.password else None, b.admin, color, now_ms()).lastrowid
+    uid = db.run("INSERT INTO users(name,username,pw_hash,admin,color,avatar,created) VALUES(?,?,?,?,?,?,?)", b.name.strip(),
+                 b.username, hash_password(b.password) if b.password else None, b.admin, color,
+                 b.avatar or AVATARS[n % len(AVATARS)], now_ms()).lastrowid
     push_state()
     return {"id": uid}
 
@@ -611,8 +626,8 @@ def edit_person(uid: int, b: PersonIn, who: Who = Depends(admin)):
     pw = hash_password(b.password) if b.password else (old["pw_hash"] if b.username else None)
     if (b.username and not pw) or (b.admin and not b.username):
         raise HTTPException(400, "Browser sign-in needs both a username and a password")
-    db.run("UPDATE users SET name=?,color=?,username=?,pw_hash=?,admin=? WHERE id=?",
-           b.name.strip(), b.color, b.username, pw, b.admin, uid)
+    db.run("UPDATE users SET name=?,color=?,username=?,pw_hash=?,admin=?,avatar=? WHERE id=?",
+           b.name.strip(), b.color, b.username, pw, b.admin, b.avatar or old["avatar"], uid)
     if (b.password or not b.username) and uid != who.user_id:
         for t in db.all("SELECT hash FROM tokens WHERE user_id=? AND kind='web'", uid):
             revoke(t["hash"])
@@ -658,6 +673,7 @@ class PlaceIn(BaseModel):
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
     radius: float = Field(100, ge=30, le=5000)
+    icon: str | None = Field(None, pattern="^[a-z]{2,12}$")
 
 
 def places_changed():
@@ -667,14 +683,16 @@ def places_changed():
 
 @app.post("/api/places")
 def add_place(b: PlaceIn, who: Who = Depends(person)):
-    pid = db.run("INSERT INTO places(name,lat,lon,radius) VALUES(?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius).lastrowid
+    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon) VALUES(?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
+                 b.icon or guess_icon(b.name)).lastrowid
     places_changed()
     return {"id": pid}
 
 
 @app.put("/api/places/{pid}")
 def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
-    if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=? WHERE id=?", b.name.strip(), b.lat, b.lon, b.radius, pid).rowcount:
+    if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon) WHERE id=?",
+                  b.name.strip(), b.lat, b.lon, b.radius, b.icon, pid).rowcount:
         raise HTTPException(404, "No such place")
     places_changed()
     return {"ok": True}
@@ -732,7 +750,7 @@ def ping_reply(pid: str, b: PingReply, who: Who = Depends(phone)):
 # ---------------------------------------------------------------- SOS
 
 class SosIn(BaseModel):
-    id: str = Field(pattern="^[0-9a-f-]{16,40}$")  # made by the phone, so retries can't raise two alarms
+    id: str = Field(pattern="^[0-9a-f-]{16,40}$")  # made by the caller, so retries can't raise two alarms
     lat: float | None = Field(None, ge=-90, le=90)
     lon: float | None = Field(None, ge=-180, le=180)
     acc: float | None = None
@@ -745,7 +763,10 @@ def push_sos(sid: str) -> dict:
 
 
 @app.post("/api/sos")
-def raise_sos(b: SosIn, who: Who = Depends(phone)):
+def raise_sos(b: SosIn, who: Who = Depends(person)):
+    if b.lat is None or b.lon is None:  # called from a browser: use where their phone last was
+        if last := db.one("SELECT lat,lon,acc FROM points WHERE user_id=? ORDER BY ts DESC LIMIT 1", who.user_id):
+            b = SosIn(id=b.id, **last)
     with db.tx():
         s = db.one("SELECT id FROM sos WHERE id=? AND user_id=?", b.id, who.user_id) or \
             db.one("SELECT id FROM sos WHERE user_id=? AND ended IS NULL", who.user_id)

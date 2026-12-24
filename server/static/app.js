@@ -1,3 +1,4 @@
+import { face, AVATAR_NAMES, PET_KEYS, PEOPLE_KEYS, TONE_KEYS, TONE_COLOR, PLACE_ICONS } from './family.js';
 const L = window.L;
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app'), dlg = $('#dialog');
@@ -17,6 +18,21 @@ function h(tag, props = {}, ...kids) {
   el.append(...kids.flat().filter(x => x != null && x !== false));
   return el;
 }
+const COLORS = ['#1769C7', '#D6452F', '#1B7F4C', '#C2347A', '#A35200', '#6A4BC4', '#0E7C86', '#8A5A2B'];
+const ICONS = {
+  back: '<path d="M15 18l-6-6 6-6"/>', bell: '<path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20a2 2 0 0 0 4 0"/>',
+  go: '<path d="M3 11l18-8-8 18-2-8z"/>', pin: '<path d="M12 21s7-6.2 7-11.5a7 7 0 0 0-14 0C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.5-6s6 2 6.5 6M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.5c2 .8 3.2 2.6 3.5 5.5"/>',
+  sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>', plus: '<path d="M12 5v14M5 12h14"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', move: '<path d="M6 17l5-5-5-5M13 17l5-5-5-5"/>',
+  fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>', phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2v.1"/>', exit: '<path d="M13 4h6v16h-6M10 8l-4 4 4 4M6 12h9"/>', save: '<path d="M6 4h12v16l-6-4-6 4z"/>',
+  home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14c1.5 2.5 5.5 2.5 7 0M9 9.5v.1M15 9.5v.1"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', help: '<path d="M12 3l10 17.5H2z"/><path d="M12 10v4.5M12 17.5v.1"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>', stop: '<circle cx="12" cy="12" r="3.5"/><circle cx="12" cy="12" r="8.5"/>',
+};
+function icon(name) { const t = document.createElement('template'); t.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`; return t.content.firstChild; }
+/* These two take only drawings that ship with the app, never text from a person. */
+function draw(svg, box, cls) { const t = document.createElement('template'); t.innerHTML = `<svg class="${cls}" viewBox="0 0 ${box} ${box}" aria-hidden="true">${svg}</svg>`; return t.content.firstChild; }
+const placeIcon = key => draw((PLACE_ICONS[key] || PLACE_ICONS.star)[1], 24, 'glyph');
 async function api(path, method = 'GET', body) {
   let r;
   try {
@@ -47,7 +63,6 @@ const ago = ts => { const s = (now() - ts) / 1000; return s < 5 ? 'just now' : s
 const imperial = () => S.config.units === 'imperial';
 const speed = v => imperial() ? `${Math.round(v * 2.23694)} mph` : `${Math.round(v * 3.6)} km/h`;
 const far = m => imperial() ? (m < 160 ? `${Math.round(m * 3.28084)} ft` : `${(m / 1609.34).toFixed(1)} mi`) : (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`);
-const initials = n => n.split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
 const localInput = ts => { const d = new Date(ts - new Date(ts).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 
 /* ---- state ---- */
@@ -65,6 +80,8 @@ function whereText(p) {
   const v = p.fix.speed > 1 && !isStale(p) ? ` at ${speed(p.fix.speed)}` : '';
   return `On the move${v}`;
 }
+const whereIcon = p => p.gps === 'off' || p.gps === 'no_permission' ? 'alert' : !p.fix ? 'phone' : p.spot?.kind === 'place' ? 'pin' : p.spot?.kind === 'stop' ? 'stop' : 'move';
+const avatar = (p, cls = '') => h('.dot' + cls + (p.last_seen && isStale(p) ? '.stale' : ''), { style: { '--c': p.color }, 'aria-hidden': 'true' }, draw(face(p.avatar), 64, 'face'));
 const freshText = p => !p.last_seen ? '' : isStale(p) ? `No signal, last seen ${ago(p.last_seen)}` : `Updated ${ago(p.last_seen)}`;
 
 /* ---- live connection ---- */
@@ -92,14 +109,16 @@ function receive(m) {
     const i = S.people.findIndex(p => p.id === m.person.id);
     if (i < 0) S.people.push(m.person); else S.people[i] = m.person;
     drawPins();
-    if (S.view === 'people') drawPanel();
+    if (S.view === 'people' && !document.activeElement?.closest('.member')?.matches(':active')) drawPanel();
     if (S.sel === m.person.id && S.view === 'person') { drawHead(); follow(m.person); }
   } else if (m.type === 'ping_update') {
     const p = m.ping;
     if (S.pings[p.to_user] === undefined && p.from_user !== S.me.id) return;
     S.pings[p.to_user] = p; drawPins();
+    if (p.answered && who(p.to_user)) toast(`${who(p.to_user).name} answered your ping`);
+    if (S.view === 'people') drawPanel();
     if (S.sel === p.to_user) drawHead();
-    setTimeout(() => { if (S.pings[p.to_user]?.id === p.id) { delete S.pings[p.to_user]; drawPins(); if (S.sel === p.to_user && S.view === 'person') drawHead(); } }, p.answered ? 15000 : 60000);
+    setTimeout(() => { if (S.pings[p.to_user]?.id === p.id) { delete S.pings[p.to_user]; drawPins(); if (S.view === 'people') drawPanel(); if (S.sel === p.to_user && S.view === 'person') drawHead(); } }, p.answered ? 15000 : 60000);
   } else if (m.type === 'sos') {
     S.sos = S.sos.filter(s => s.id !== m.sos.id);
     if (!m.sos.ended) S.sos.push(m.sos); else toast(`${m.sos.name}'s call for help was ended by ${m.sos.ended_by}.`);
@@ -109,14 +128,23 @@ function receive(m) {
 
 /* ---- map ---- */
 let map, pins = {}, placeLayer, trail, ghost, halo, draft;
+const phoneSize = matchMedia('(max-width:760px)');
+/* The panel, sheet and time bar float over the map: keep what matters in the part you can see. */
+function clear() {
+  const m = $('#map').getBoundingClientRect(), p = $('.panel').getBoundingClientRect(), d = $('.shell > .ribbon')?.getBoundingClientRect();
+  if (phoneSize.matches) return { paddingTopLeft: [40, 70], paddingBottomRight: [40, Math.min(m.bottom - p.top, m.height * .7) + 30] };
+  return { paddingTopLeft: [Math.min(p.right - m.left, m.width * .6) + 50, 70], paddingBottomRight: [70, (d ? m.bottom - d.top : 0) + 50] };
+}
+const look = (at, zoom, animate = true) => map.fitBounds([at, at], { ...clear(), maxZoom: zoom, animate });
+function visibleCenter() { const c = clear(), z = map.getSize(); return map.containerPointToLatLng([(c.paddingTopLeft[0] + z.x - c.paddingBottomRight[0]) / 2, (c.paddingTopLeft[1] + z.y - c.paddingBottomRight[1]) / 2]); }
 function makeMap(el) {
   map = L.map(el, { zoomControl: false, maxZoom: 19 }).setView([39.5, -98.35], 4);
-  L.control.zoom({ position: 'topright' }).addTo(map);
   L.tileLayer('/tiles/{z}/{x}/{y}.png', { maxZoom: 19, attribution: S.config.tile_attribution }).addTo(map);
-  map.attributionControl.setPrefix(false);
+  map.attributionControl.setPrefix(false).setPosition('topright');
   placeLayer = L.layerGroup().addTo(map); trail = L.layerGroup().addTo(map);
   new ResizeObserver(() => map.invalidateSize()).observe(el);
-  map.on('zoomend', drawPins);
+  const names = () => el.classList.toggle('far', map.getZoom() < 13);
+  map.on('zoomend', () => { drawPins(); names(); }); names();
   map.on('click', e => { if (draft) { draft.at = e.latlng; drawDraft(); } });
 }
 function drawPins() {
@@ -125,14 +153,19 @@ function drawPins() {
   for (const p of S.people) {
     if (!p.fix) continue;
     seen.add(String(p.id));
-    const help = S.sos.some(s => s.user_id === p.id), ringing = S.pings[p.id] && !S.pings[p.id].answered;
-    const el = h('.pin' + (help ? '.help' : '') + (help || ringing ? '.rings' : ''), { style: { '--c': p.color } }, h('.dot' + (isStale(p) && !help ? '.stale' : ''), {}, initials(p.name)));
+    const help = S.sos.some(s => s.user_id === p.id), ringing = S.pings[p.id] && !S.pings[p.id].answered, stale = isStale(p);
+    const heading = !stale && p.fix.speed > 1 && p.fix.bearing != null;
     const at = [p.fix.lat, p.fix.lon], px = map.latLngToLayerPoint(at);
-    const crowd = used.filter(q => q.distanceTo(px) < 30).length; used.push(px); // side by side, never hidden
-    const icon = L.divIcon({ className: '', html: el, iconSize: [42, 42], iconAnchor: [21 - crowd * 32, 21] });
-    const key = el.outerHTML + crowd;
-    if (!pins[p.id]) pins[p.id] = L.marker(at, { icon, title: p.name, alt: p.name, zIndexOffset: 500 }).addTo(map).on('click', () => go('person', p.id));
-    else { pins[p.id].setLatLng(at); if (pins[p.id].key !== key) pins[p.id].setIcon(icon); }
+    const crowd = used.filter(q => q.distanceTo(px) < 44).length; used.push(px); // side by side, never hidden
+    const el = h('.pin' + (help ? '.help' : '') + (help || ringing ? '.rings' : '') + (S.sel === p.id ? '.chosen' : ''), { style: { '--c': p.color } },
+      heading && h('.heading', { style: { rotate: `${Math.round(p.fix.bearing / 5) * 5}deg` } }), avatar(p), h('span.tag', {}, p.name));
+    const mark = L.divIcon({ className: 'pinbox', html: el, iconSize: [58, 58], iconAnchor: [29 - crowd * 66, 29] });
+    const key = el.outerHTML + crowd, old = pins[p.id];
+    if (!old) pins[p.id] = L.marker(at, { icon: mark, title: p.name, alt: p.name, zIndexOffset: 500 }).addTo(map).on('click', () => go('person', p.id));
+    else {
+      if (old.key !== key) old.setIcon(mark);
+      if (!old.getLatLng().equals(at)) { const m = old.getElement(); m?.classList.add('glide'); old.setLatLng(at); setTimeout(() => m?.classList.remove('glide'), 900); }
+    }
     pins[p.id].key = key;
   }
   for (const id in pins) if (!seen.has(id)) { pins[id].remove(); delete pins[id]; }
@@ -143,71 +176,135 @@ function drawPins() {
 function drawPlaces() {
   if (!map) return;
   placeLayer.clearLayers();
-  for (const p of S.places) L.circle([p.lat, p.lon], { radius: p.radius, color: '#0B7A75', weight: 2, fillOpacity: .08, interactive: S.view !== 'places' || !draft })
-    .bindTooltip(h('span', {}, p.name), { direction: 'top' }).addTo(placeLayer);
+  for (const p of S.places) {
+    L.circle([p.lat, p.lon], { radius: p.radius, color: '#1B7F4C', weight: 2, fillColor: '#4CC38A', fillOpacity: .18, interactive: false }).addTo(placeLayer);
+    L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'spotbox', html: h('.spot', {}, h('span', {}, placeIcon(p.icon)), h('b', {}, p.name)), iconSize: [36, 36], iconAnchor: [18, 72] }), interactive: false, keyboard: false }).addTo(placeLayer);
+  }
 }
 function fitAll() {
   const pts = S.people.filter(p => p.fix).map(p => [p.fix.lat, p.fix.lon]).concat(S.places.map(p => [p.lat, p.lon]));
-  if (pts.length) map.fitBounds(pts, { padding: [60, 60], maxZoom: 16 });
+  if (pts.length) map.fitBounds(pts, { ...clear(), maxZoom: 16 });
 }
 
 /* ---- navigation ---- */
 function go(view, id = null) {
   S.view = view; S.sel = id; S.hist = null; S.scrub = null; win = null; stopDraft();
   trail.clearLayers(); ghost?.remove(); ghost = null;
-  $('.shell').className = 'shell' + (view === 'settings' ? ' solo' : '') + (view === 'person' ? ' person-open' : '');
+  $('.shell').className = 'shell v-' + view;
   $('.ribbon')?.remove();
-  drawPanel(); drawPins();
+  drawPanel(); drawPins(); $('.scroll').scrollTop = 0;
+  if (phoneSize.matches) snap(view === 'settings' ? 2 : 1);
+  if (view === 'people') fitAll();
   if (view === 'person') {
     const p = who(id);
-    if (p.fix) map.setView([p.fix.lat, p.fix.lon], Math.max(map.getZoom(), 15));
+    if (p.fix) look([p.fix.lat, p.fix.lon], Math.max(map.getZoom(), 15));
     loadHistory();
   }
+}
+
+/* The sheet on phones: drag or tap the handle between low, half and full height. */
+let level = 1;
+function snap(n) { level = Math.max(0, Math.min(2, n)); const s = $('.shell'); s.style.setProperty('--sheet', [`${$('.top').offsetHeight + 12}px`, S.view === 'people' ? '282px' : '50%', '92%'][level]); s.dataset.level = level; }
+function makeSheet(grab, panel) {
+  let from = null, moved = false;
+  grab.addEventListener('pointerdown', e => { if (!phoneSize.matches || (e.target.closest('button') && !e.target.closest('.handle'))) return; from = { y: e.clientY, h: panel.offsetHeight }; moved = false; grab.setPointerCapture(e.pointerId); });
+  grab.addEventListener('pointermove', e => { if (!from) return; const d = from.y - e.clientY; if (Math.abs(d) < 5 && !moved) return; moved = true; panel.classList.add('drag'); $('.shell').style.setProperty('--sheet', `${Math.max(70, Math.min(innerHeight * .92, from.h + d))}px`); });
+  const end = e => {
+    if (!from) return; const d = from.y - e.clientY; from = null; panel.classList.remove('drag');
+    if (!moved) return snap(level === 2 ? 0 : level + 1);
+    const at = panel.offsetHeight / panel.parentElement.offsetHeight;
+    snap(Math.abs(d) > 40 && Math.abs(d) < 160 ? level + Math.sign(d) : at > .7 ? 2 : at > .2 ? 1 : 0);
+  };
+  grab.addEventListener('pointerup', end); grab.addEventListener('pointercancel', end);
+  $('.handle', grab).addEventListener('keydown', e => { const k = { ArrowUp: 1, ArrowDown: -1 }[e.key]; if (k) { e.preventDefault(); snap(level + k); } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); snap(level === 2 ? 0 : level + 1); } });
 }
 function drawPanel() {
   const box = $('.scroll'), top = box.scrollTop, had = document.activeElement?.dataset?.key;
   if (S.view === 'people') box.replaceChildren(...peopleView());
-  else if (S.view === 'person') { box.replaceChildren(h('.head', { style: { display: 'grid', gap: '.8rem' } }), h('.hist')); drawHead(); drawLog(); }
+  else if (S.view === 'person') { const dock = $('.dockslot .ribbon'); box.replaceChildren(h('.head'), h('.dockslot', {}, dock), h('.hist')); drawHead(); drawLog(); }
   else if (S.view === 'places') { if (!draft) box.replaceChildren(...placesView()); }
   else settingsView(box);
   box.scrollTop = top;
   if (had) $(`[data-key="${had}"]`)?.focus({ preventScroll: true });
-  document.querySelectorAll('.top nav button').forEach(b => b.setAttribute('aria-current', b.dataset.v === S.view));
+  document.querySelectorAll('.top nav button').forEach(b => b.setAttribute('aria-current', b.dataset.v === (S.view === 'person' ? 'people' : S.view)));
 }
 
 /* ---- people list ---- */
-function battery(p) { return p.battery == null ? null : h('span.batt' + (p.battery <= 20 && !p.charging ? '.low' : ''), {}, `${p.battery}%${p.charging ? ' charging' : ''}`); }
+function battery(p) {
+  if (p.battery == null) return null;
+  return h('span.batt' + (p.battery <= 20 && !p.charging ? '.low' : ''), { title: p.charging ? 'Charging' : 'Battery' }, h('i' + (p.charging ? '.on' : ''), {}, h('b', { style: { width: `${Math.max(8, p.battery)}%` } })), `${p.battery}%`, p.charging && h('span.sr', {}, ' charging'));
+}
+const PING = { of: id => { const x = S.pings[id]; return !x ? 'Ping' : x.answered ? 'Answered' : x.delivered ? 'Ringing' : 'Sending'; } };
+async function sendPing(p) {
+  const redraw = () => { S.view === 'person' ? drawHead() : S.view === 'people' && drawPanel(); };
+  S.pings[p.id] = { to_user: p.id }; redraw(); drawPins();
+  try { await api(`people/${p.id}/ping`, 'POST'); } catch (e) { delete S.pings[p.id]; redraw(); drawPins(); throw e; }
+}
+function pingButton(p, label) {
+  const x = S.pings[p.id], waiting = x && !x.answered;
+  const b = h('button.ping' + (waiting ? '.busy' : ''), { disabled: !!waiting, onclick: run(() => sendPing(p)) }, icon(x?.answered ? 'check' : 'bell'), label || PING.of(p.id));
+  b.dataset.key = 'ping' + p.id; return b;
+}
+const canConnect = p => S.me.kind === 'web' && (S.me.admin || p.id === S.me.id);
 function peopleView() {
-  const none = !S.people.some(p => p.paired);
+  const alone = S.people.length < 2;
+  const people = [...S.people].sort((a, b) => (a.id === S.me.id) - (b.id === S.me.id)); // me last: I know where I am
   return [
-    ...S.people.map(p => {
-      const b = h('button.person', { onclick: () => go('person', p.id) },
-        h('.dot' + (isStale(p) ? '.stale' : ''), { style: { '--c': p.color } }, initials(p.name)),
-        h('span', {}, h('strong', {}, p.name), h('span.where', {}, whereText(p)), h('span.fresh', {}, freshText(p))), battery(p));
-      b.dataset.key = 'p' + p.id; return b;
-    }),
-    none && h('.group', { style: { display: 'grid', gap: '.6rem' } },
-      h('p', {}, 'No phones are connected yet. Connect one to see it on the map.'),
-      S.me.kind === 'web' && h('button.primary', { onclick: run(() => connectPhone(who(S.me.id))) }, 'Connect my phone')),
-  ].filter(Boolean);
+    h('.family', {}, people.map(p => {
+      const open = h('button.person', { onclick: () => go('person', p.id) }, avatar(p),
+        h('span.who', {}, h('strong', {}, h('span.name', {}, p.name), p.id === S.me.id && h('span.badge', {}, 'You'), battery(p)), h('span.where', {}, icon(whereIcon(p)), whereText(p)), h('span.fresh', {}, freshText(p))));
+      open.dataset.key = 'p' + p.id;
+      const day = h('button.past', { onclick: () => go('person', p.id) }, icon('clock'), 'Past day'); day.dataset.key = 'day' + p.id;
+      return h('.member', { style: { '--c': p.color } }, open, h('.actions', {},
+        p.id === S.me.id ? h('button', { onclick: lookForm }, icon('smile'), 'My icon') : p.paired && pingButton(p),
+        !p.paired && canConnect(p) && h('button.ping', { onclick: run(() => connectPhone(p)), title: `Connect ${p.name}'s phone` }, icon('phone'), 'Connect'), day));
+    }), alone && h('.member.invite', {}, h('strong', {}, 'Add your family'), h('p', {}, 'Pings, live places and calls for help start working once someone else has the app.'),
+      S.me.admin ? h('button.ping', { onclick: () => personForm() }, icon('plus'), 'Add a person') : h('p.soft', {}, 'An admin can add people from a browser.'))),
+  ];
+}
+function lookForm() {
+  const p = who(S.me.id); let key = p.avatar, color = p.color;
+  open(h('.pair', {}, h('h1', {}, 'My icon'), lookPicker(key, color, (k, c) => { key = k; color = c; }),
+    h('.row', {}, h('button', { onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { onclick: run(async () => { await api('me/look', 'PUT', { avatar: key, color }); dlg.close(); }) }, 'Save'))));
+}
+/* Family face or animal, skin tone, and color. */
+function lookPicker(key, color, changed) {
+  let [k, tone = '2'] = (key || 'bear').split('-');
+  const box = h('.looks');
+  const pick = () => {
+    const isPet = PET_KEYS.includes(k), full = isPet ? k : `${k}-${tone}`; changed(full, color);
+    const had = document.activeElement?.closest('.looks') && document.activeElement.dataset.key;
+    const opt = (cls, id, label, on, set, ...kids) => { const b = h('button.' + cls, { type: 'button', 'aria-label': label, title: label, onclick: () => { set(); pick(); } }, ...kids); b.setAttribute('aria-pressed', on); b.dataset.key = id; return b; };
+    box.style.setProperty('--c', color);
+    box.replaceChildren(
+      h('.faces', {}, [...PEOPLE_KEYS, ...PET_KEYS].map(x => opt('faceopt', x, AVATAR_NAMES[x], x === k, () => k = x, h('.dot', {}, draw(face(PET_KEYS.includes(x) ? x : `${x}-${tone}`), 64, 'face'))))),
+      !isPet && h('.swatches', { role: 'group', 'aria-label': 'Skin tone' }, TONE_KEYS.map(t => { const b = opt('swatch', 't' + t, `Skin tone ${t}`, t === tone, () => tone = t); b.style.setProperty('--s', TONE_COLOR(t)); return b; })),
+      h('.swatches', { role: 'group', 'aria-label': 'Color' }, [...new Set([...COLORS, color])].map((c, i) => { const b = opt('swatch', 'c' + c, `Color ${i + 1}`, c === color, () => color = c); b.style.setProperty('--s', c); return b; })));
+    if (had) box.querySelector(`[data-key="${had}"]`)?.focus();
+  };
+  pick(); return box;
 }
 
 /* ---- one person ---- */
 function drawHead() {
   const p = who(S.sel), box = $('.head'); if (!p || !box) return;
-  const ping = S.pings[p.id];
-  const label = !ping ? `Ping ${p.name}` : ping.answered ? `${p.name} answered` : ping.delivered ? `${p.name}'s phone is ringing` : 'Sending ping…';
+  const had = document.activeElement?.closest('.head') && document.activeElement.dataset.key;
+  const key = (el, k) => { el.dataset.key = k; return el; };
+  const stay = p.spot && p.spot.kind !== 'moving', place = p.gps === 'off' || p.gps === 'no_permission' || !p.fix ? whereText(p) : stay ? p.spot.name || 'Stopped' : 'On the move';
   box.replaceChildren(
-    h('button.plain', { onclick: () => go('people'), style: { 'justify-self': 'start' } }, 'Back to everyone'),
-    h('.row', {}, h('.dot' + (isStale(p) ? '.stale' : ''), { style: { '--c': p.color } }, initials(p.name)),
-      h('.grow', {}, h('h1', {}, p.name), h('span.where', {}, whereText(p)), h('span.fresh', {}, [freshText(p), p.fix && `accurate to ${far(p.fix.acc ?? 0)}`].filter(Boolean).join(', '))), battery(p)),
-    h('.row', {},
-      p.id !== S.me.id && p.paired && h('button.primary.grow', { disabled: !!ping && !ping.answered, onclick: run(async () => {
-        S.pings[p.id] = { to_user: p.id }; drawHead();
-        try { await api(`people/${p.id}/ping`, 'POST'); } catch (e) { delete S.pings[p.id]; drawHead(); throw e; }
-      }) }, label),
-      p.fix && h('a.btn', { href: `https://www.google.com/maps/dir/?api=1&destination=${p.fix.lat},${p.fix.lon}`, target: '_blank', rel: 'noopener noreferrer' }, 'Directions'),
-      p.fix && p.spot?.kind === 'stop' && h('button', { onclick: () => startDraft({ name: '', lat: p.fix.lat, lon: p.fix.lon, radius: 100 }) }, 'Save as a place')));
+    h('.ident', {}, key(h('button.round', { onclick: () => go('people'), 'aria-label': 'Back to everyone' }, icon('back')), 'back'), avatar(p, '.big'),
+      h('.grow', {}, h('h1', {}, p.name), h('span.fresh', {}, freshText(p) || 'No phone connected'))),
+    h('.actions', {},
+      p.id !== S.me.id && p.paired && pingButton(p, S.pings[p.id] ? null : `Ping ${p.name}`),
+      p.id === S.me.id && key(h('button', { onclick: lookForm }, icon('smile'), 'My icon'), 'look'),
+      !p.paired && canConnect(p) && key(h('button.ping', { onclick: run(() => connectPhone(p)) }, icon('phone'), 'Connect phone'), 'connect'),
+      p.fix && key(h('a.btn.go', { href: `https://www.google.com/maps/dir/?api=1&destination=${p.fix.lat},${p.fix.lon}`, target: '_blank', rel: 'noopener noreferrer' }, icon('go'), 'Directions'), 'dir'),
+      p.fix && p.spot?.kind === 'stop' && key(h('button', { onclick: () => startDraft({ name: '', lat: p.fix.lat, lon: p.fix.lon, radius: 100 }) }, icon('save'), 'Save as a place'), 'save')),
+    h('dl.facts', { style: { '--c': p.color } }, h('.lead', {}, h('dt', {}, stay ? `Since ${now() - p.spot.since < 72e6 ? clock(p.spot.since) : dayClock(p.spot.since)}` : 'Right now'), h('dd', {}, place, stay && h('small', {}, span(now() - p.spot.since)))),
+      p.fix && !stay && p.fix.speed != null && h('', {}, h('dt', {}, 'Speed'), h('dd', {}, speed(isStale(p) ? 0 : p.fix.speed))),
+      p.fix && h('', {}, h('dt', {}, 'Accurate to'), h('dd', {}, far(p.fix.acc ?? 0))),
+      p.battery != null && h('', {}, h('dt', {}, 'Battery'), h('dd', {}, battery(p)))));
+  if (had) $(`.head [data-key="${had}"]`)?.focus({ preventScroll: true });
 }
 
 let win = null; // null = the last 24 hours, following live; otherwise [start, end] of a chosen day
@@ -232,8 +329,8 @@ function drawTrail() {
   trail.clearLayers();
   const p = who(S.sel), c = p.color; let run = [], lines = [run], prev;
   for (const [t, la, lo] of S.hist.points) { if (prev && t - prev > 6e5) lines.push(run = []); run.push([la, lo]); prev = t; }
-  for (const l of lines) if (l.length > 1) { L.polyline(l, { color: '#fff', weight: 8, opacity: .8, interactive: false }).addTo(trail); L.polyline(l, { color: c, weight: 4, interactive: false }).addTo(trail); }
-  for (const s of S.hist.segments) if (s.kind === 'stay') L.circleMarker([s.lat, s.lon], { radius: 8, color: '#fff', weight: 2, fillColor: c, fillOpacity: 1 })
+  for (const l of lines) if (l.length > 1) { L.polyline(l, { color: '#fff', weight: 9, opacity: .9, interactive: false }).addTo(trail); L.polyline(l, { color: c, weight: 4, interactive: false }).addTo(trail); }
+  for (const s of S.hist.segments) if (s.kind === 'stay') L.circleMarker([s.lat, s.lon], { radius: 8, color: '#fff', weight: 3, fillColor: c, fillOpacity: 1 })
     .bindTooltip(h('span', {}, `${s.name || 'Stop'}, ${span(segEnd(s) - s.start)}`)).on('click', () => scrubTo(s.start)).addTo(trail);
 }
 const segEnd = s => s.ongoing ? now() : s.end;
@@ -247,8 +344,9 @@ function drawLog() {
   const box = $('.hist'); if (!box || !S.hist) return;
   const p = who(S.sel), segs = [...S.hist.segments].reverse();
   const day = win ? new Date(win[0]).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) : 'Last 24 hours';
-  box.replaceChildren(h('h2', {}, day), segs.length ? h('ol.log', { style: { '--c': p.color } }, segs.map(s => {
-    const li = h('li.' + s.kind, {}, h('button', { onclick: () => scrubTo(Math.max(s.start, S.hist.start)) }, h('time', {}, clock(s.start)), h('i'), h('span', {}, h('strong', {}, segTitle(s)), h('span.soft', {}, segDetail(s)))));
+  const miles = segs.reduce((n, s) => n + (s.distance_m || 0), 0), stops = segs.filter(s => s.kind === 'stay').length;
+  box.replaceChildren(h('.day', {}, h('h2', {}, day), segs.length > 0 && h('span.soft', {}, `${stops} ${stops === 1 ? 'stop' : 'stops'}, ${far(miles)}`)), segs.length ? h('ol.log', { style: { '--c': p.color } }, segs.map(s => {
+    const li = h('li.' + s.kind, {}, h('button', { onclick: () => scrubTo(Math.max(s.start, S.hist.start)) }, h('time', {}, clock(s.start)), h('i', {}, s.kind === 'stay' && s.name && placeIcon(S.places.find(x => x.id === s.place_id)?.icon)), h('span', {}, h('strong', {}, segTitle(s)), h('span.soft', {}, segDetail(s)))));
     li.seg = s; return li;
   })) : h('p.soft', {}, `No locations from ${p.name} in this period.`));
   markLog();
@@ -257,19 +355,22 @@ function markLog() { document.querySelectorAll('.log li').forEach(li => li.class
 const segAt = ts => S.hist.segments.findLast(s => s.start <= ts && ts <= segEnd(s));
 
 /* ---- time ribbon ---- */
+function placeDock(r) { (phoneSize.matches ? $('.dockslot') : $('.shell')).append(r); }
+phoneSize.addEventListener('change', () => { const r = $('.ribbon'); if (r) placeDock(r); if ($('.shell')) snap(1); });
 function drawRibbon() {
   const H = S.hist, p = who(S.sel), pct = t => `${Math.min(100, Math.max(0, (t - H.start) / (H.end - H.start) * 100))}%`;
   let r = $('.ribbon');
   if (!r) {
-    r = h('.ribbon', {}, h('output', { id: 'at' }), h('.track', {}, h('.bars'), h('input', { type: 'range', step: 5000, 'aria-label': 'Time of day', oninput: e => scrubTo(+e.target.value, false) })), h('.ticks'),
-      h('.when', {}, h('label', {}, 'Go to', h('input', { type: 'datetime-local', id: 'goto', onchange: e => jump(new Date(e.target.value).getTime()) })), h('button', { id: 'live', onclick: () => { win = null; S.scrub = null; ghost?.remove(); ghost = null; loadHistory(); } }, 'Last 24 hours')));
-    $('.stage').append(r);
+    r = h('.ribbon', {}, h('.now-line', {}, h('output', { id: 'at' }), h('button.chip', { id: 'live', onclick: () => { win = null; S.scrub = null; ghost?.remove(); ghost = null; loadHistory(); } }, 'Last 24 hours'),
+        h('label.chip', { title: 'Go to a date and time' }, icon('clock'), h('span', {}, 'Where at'), h('input', { type: 'datetime-local', id: 'goto', onchange: e => jump(new Date(e.target.value).getTime()) }))),
+      h('.track', {}, h('.bars'), h('input', { type: 'range', step: 5000, 'aria-label': 'Time of day', oninput: e => scrubTo(+e.target.value, false) })), h('.ticks'));
+    placeDock(r);
   }
   r.style.setProperty('--c', p.color);
   $('.bars').replaceChildren(...H.segments.map(s => h(`span.${s.kind}${s.kind === 'stay' && !s.name ? '.unnamed' : ''}`, { title: segTitle(s), style: { left: pct(s.start), right: `calc(100% - ${pct(segEnd(s))})` } })));
   const i = $('.track input'); i.min = H.start; i.max = H.end;
   $('.ticks').replaceChildren(...[0, .25, .5, .75, 1].map(k => h('span', {}, k === 1 && !win ? 'Now' : clock(H.start + (H.end - H.start) * k))));
-  $('#goto').max = localInput(now());
+  const g = $('#goto'); g.max = localInput(now()); if (document.activeElement !== g) g.value = localInput(S.scrub ?? now());
   if (S.scrub != null && S.scrub >= H.start) scrubTo(S.scrub, false); else { i.value = H.end; S.scrub = null; describe(); }
 }
 function jump(ts) {
@@ -295,7 +396,7 @@ function scrubTo(ts, pan = true) {
   if (w) {
     const at = [w.lat, w.lon];
     if (!ghost) ghost = L.marker(at, { icon: L.divIcon({ className: '', html: h('.ghost', { style: { '--c': p.color } }), iconSize: [22, 22] }), zIndexOffset: 900, interactive: false }).addTo(map); else ghost.setLatLng(at);
-    if (pan || !map.getBounds().pad(-.1).contains(at)) map.panTo(at);
+    const c = clear(); map.panInside(at, { paddingTopLeft: c.paddingTopLeft, paddingBottomRight: c.paddingBottomRight, animate: pan });
   } else { ghost?.remove(); ghost = null; }
   describe(w); markLog();
 }
@@ -303,34 +404,40 @@ function describe(w) {
   const out = $('#at'); if (!out) return;
   const ts = S.scrub, p = who(S.sel);
   $('#live').hidden = !win && ts == null;
-  if (ts == null) { out.textContent = `Now: ${whereText(p)}`; return; }
-  const s = segAt(ts);
-  let t = !w ? 'no location yet' : w.old ? `last seen here at ${clock(w.at)}` : s?.kind === 'stay' ? `${segTitle(s)}, there ${span(segEnd(s) - s.start)} from ${clock(s.start)}` : w.speed > 1 ? `on the move at ${speed(w.speed)}` : 'on the move';
-  out.textContent = `${dayClock(ts)}: ${t}`;
+  if (ts == null) { out.replaceChildren(h('strong', {}, 'Now'), h('span', {}, whereText(p))); return; }
+  const s = segAt(ts), g = $('#goto'); if (document.activeElement !== g) g.value = localInput(ts);
+  const t = !w ? 'No location yet' : w.old ? `Last seen here at ${clock(w.at)}` : s?.kind === 'stay' ? `${segTitle(s)}, there ${span(segEnd(s) - s.start)} from ${clock(s.start)}` : w.speed > 1 ? `On the move at ${speed(w.speed)}` : 'On the move';
+  out.replaceChildren(h('strong', {}, win || new Date(ts).getDate() !== new Date(now()).getDate() ? dayClock(ts) : clock(ts)), h('span', {}, t));
 }
 
 /* ---- places ---- */
 function placesView() {
-  return [h('h1', {}, 'Places'), h('p.soft', {}, 'Places give stops a name and drive arrivals and departures in Home Assistant.'),
-    h('button.primary', { onclick: () => { const c = map.getCenter(); startDraft({ name: '', lat: c.lat, lon: c.lng, radius: 100 }); } }, 'Add a place'),
-    h('div', {}, S.places.map(p => h('.item', {}, h('.grow', {}, h('strong', {}, p.name), h('span.fresh', {}, `Within ${far(p.radius)}`)),
-      h('button', { onclick: () => startDraft(p) }, 'Edit'))))];
+  return [h('.title', {}, h('h1', {}, 'Places'), h('button.primary', { onclick: () => { const c = visibleCenter(); startDraft({ name: '', lat: c.lat, lon: c.lng, radius: 100 }); } }, icon('plus'), 'Add a place')),
+    S.places.length ? h('.people', {}, S.places.map(p => h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)),
+      h('button.who', { onclick: () => look([p.lat, p.lon], 16), title: 'Show on the map' }, h('strong', {}, p.name), h('span.fresh', {}, `Within ${far(p.radius)}`), hereText(p)),
+      h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit')))))
+      : h('.empty', {}, placeIcon('home'), h('h2', {}, 'No places yet'), h('p.soft', {}, 'Add Home, School or Work so stops show by name, here and in Home Assistant.'))];
 }
+function hereText(p) { const n = S.people.filter(x => x.spot?.place_id === p.id).map(x => x.name); return n.length ? h('span.where', {}, `${n.join(', ')} here now`) : null; }
 function startDraft(p) {
   if (S.view !== 'places') go('places');
   draft = { ...p, at: L.latLng(p.lat, p.lon) };
-  map.setView(draft.at, Math.max(map.getZoom(), 16)); drawDraft();
+  look(draft.at, Math.max(map.getZoom(), 16)); drawDraft();
   const err = h('p.err'), size = h('small', {}, far(p.radius));
   const done = () => { stopDraft(); drawPanel(); };
+  const icons = h('.placeicons', { role: 'group', 'aria-label': 'Icon' }), showIcons = () => icons.replaceChildren(...Object.entries(PLACE_ICONS).map(([k, [name]]) => {
+    const b = h('button', { type: 'button', title: name, 'aria-label': name, onclick: () => { draft.icon = k; showIcons(); $(`.placeicons [title="${name}"]`).focus(); } }, placeIcon(k)); b.setAttribute('aria-pressed', draft.icon === k); return b;
+  }));
+  showIcons();
   $('.scroll').replaceChildren(h('h1', {}, p.id ? `Edit ${p.name}` : 'Add a place'), h('p.soft', {}, 'Tap the map to move the circle.'),
-    h('form', { onsubmit: async e => {
+    h('form.sheetform', { onsubmit: async e => {
       e.preventDefault();
       try {
-        await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius });
+        await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null });
         done(); toast('Place saved');
       } catch (x) { err.textContent = x.message; }
     } }, h('label', {}, 'Name', h('input', { name: 'name', required: true, maxLength: 40, value: p.name, autocomplete: 'off', placeholder: 'Home, School, Work' })),
-      h('label', {}, 'Size', h('input', { type: 'range', min: 30, max: Math.max(1000, p.radius), step: 10, value: p.radius, oninput: e => { draft.radius = +e.target.value; size.textContent = far(draft.radius); drawDraft(); } }), size), err,
+      icons, h('label', {}, h('.day', {}, 'Size', size), h('input', { type: 'range', min: 30, max: Math.max(1000, p.radius), step: 10, value: p.radius, oninput: e => { draft.radius = +e.target.value; size.textContent = far(draft.radius); drawDraft(); } })), err,
       h('.row', {}, h('button.primary', { type: 'submit' }, 'Save place'), h('button', { type: 'button', onclick: done }, 'Cancel'),
         p.id && h('button.danger', { type: 'button', onclick: async () => { if (await ask(`Delete ${p.name}?`, 'Past visits will show as unnamed stops.', 'Delete place')) run(async () => { await api('places/' + p.id, 'DELETE'); done(); })(); } }, 'Delete'))));
 }
@@ -342,11 +449,15 @@ function stopDraft() { draft = null; draftCircle?.remove(); draftCircle = null; 
 function open(...kids) { dlg.replaceChildren(...kids); if (!dlg.open) dlg.showModal(); }
 function ask(title, text, yes) {
   return new Promise(ok => {
+    dlg.className = '';
     const end = v => { dlg.close(); ok(v); };
     dlg.oncancel = () => ok(false);
     open(h('.pair', {}, h('h1', {}, title), h('p', {}, text), h('.row', {}, h('button', { onclick: () => end(false) }, 'Cancel'), h('button.danger', { onclick: () => end(true) }, yes))));
   });
 }
+const codes = c => h('dl.codes', {}, h('dt', {}, 'Server'), h('dd', {}, h('code', {}, c.server)), h('dt', {}, 'Code'), h('dd', {}, h('code', {}, c.code)));
+async function dropPhone(u) { if (await ask(`Disconnect ${u.name}'s phone?`, 'It stops sharing until you connect it again. History is kept.', 'Disconnect')) { await api(`people/${u.id}/phone`, 'DELETE'); setTimeout(drawPanel, 300); } }
+async function dropPerson(u) { if (await ask(`Delete ${u.name}?`, 'Their whole location history is deleted too. This cannot be undone.', 'Delete person')) { await api('people/' + u.id, 'DELETE'); drawPanel(); } }
 async function connectPhone(p) {
   const c = await api(`people/${p.id}/pair-code`, 'POST', { origin: location.origin });
   const local = /\/\/(localhost|127\.)/.test(c.server);
@@ -355,23 +466,24 @@ async function connectPhone(p) {
       : h('p', {}, "Point the phone's camera at this code. It installs the app and connects it."),
     !local && h('img.qr', { src: c.qr, alt: 'QR code to connect a phone' }),
     h('p.soft', {}, `Or type these into the app. The code works once, for ${c.minutes} minutes.`),
-    h('p', {}, 'Server: ', h('code', {}, c.server)), h('p', {}, 'Code: ', h('code', {}, c.code)),
+    codes(c),
     p.paired && h('p', {}, `This replaces the phone ${p.name} has connected now.`),
     h('.row', {}, h('button.primary', { onclick: () => dlg.close() }, 'Done'))));
 }
 function personForm(u) {
-  const err = h('p.err');
+  const err = h('p.err'); let key = u?.avatar || PET_KEYS[S.people.length % PET_KEYS.length], color = u?.color || COLORS[S.people.length % COLORS.length];
   open(h('.pair', {}, h('h1', {}, u ? `Edit ${u.name}` : 'Add a person'), h('form', { onsubmit: async e => {
     e.preventDefault(); const f = e.target, b = { name: f.name.value, username: f.username.value || null, password: f.password.value || null, admin: f.admin.checked };
-    if (u) b.color = f.color.value;
+    b.avatar = key; b.color = color;
     try { const r = await api('people' + (u ? '/' + u.id : ''), u ? 'PUT' : 'POST', b); dlg.close(); drawPanel(); if (!u) await connectPhone({ id: r.id, name: b.name }); } catch (x) { err.textContent = x.message; }
   } }, h('label', {}, 'Name', h('input', { name: 'name', required: true, maxLength: 40, value: u?.name || '', autocomplete: 'off' })),
-    u && h('label', {}, 'Color', h('input', { type: 'color', name: 'color', value: u.color })),
+    lookPicker(key, color, (k, c) => { key = k; color = c; }),
     h('p.soft', {}, 'The phone app needs no password. Fill these in only if this person should also sign in from a browser.'),
     h('label', {}, 'Username', h('input', { name: 'username', value: u?.username || '', autocomplete: 'off', minLength: 2 })),
     h('label', {}, 'Password', h('input', { name: 'password', type: 'password', minLength: 10, autocomplete: 'new-password' }), h('small', {}, u?.can_sign_in ? 'Leave empty to keep the current one.' : 'At least 10 characters.')),
     h('label.check', {}, h('input', { type: 'checkbox', name: 'admin', checked: !!u?.admin }), 'Admin: can manage people and settings'), err,
-    h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, u ? 'Save' : 'Add person')))));
+    h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, u ? 'Save' : 'Add person'))),
+    u && (u.id !== S.me.id || who(u.id)?.paired) && h('.row.risky', {}, who(u.id)?.paired && h('button.danger', { onclick: run(() => dropPhone(u)) }, 'Disconnect phone'), u.id !== S.me.id && h('button.danger', { onclick: run(() => dropPerson(u)) }, 'Delete person'))));
 }
 
 /* ---- settings ---- */
@@ -391,45 +503,58 @@ async function settingsView(box) {
   const adm = S.me.admin, [users, has] = adm ? await Promise.all([api('people'), api('ha/connections')]) : [[], []];
   if (S.view !== 'settings') return;
   const c = S.config, me = who(S.me.id), cErr = h('p.err'), pErr = h('p.err');
-  box.replaceChildren(
-    h('section.group', {}, h('.row', {}, h('h1.grow', {}, 'People'), adm && h('button.primary', { onclick: () => personForm() }, 'Add a person')),
-      h('div', {}, (adm ? users : [me]).map(u => { const p = who(u.id) || u; return h('.item', {}, h('.grow', {}, h('strong', {}, u.name), h('span.fresh', {}, p.paired ? `${p.phone || 'Phone'} connected${p.app_version ? `, app ${p.app_version}` : ''}` : 'No phone connected')),
-        h('button', { onclick: run(() => connectPhone(p)) }, 'Connect phone'), adm && h('button', { onclick: () => personForm(u) }, 'Edit'),
-        adm && p.paired && h('button', { onclick: run(async () => { if (await ask(`Disconnect ${u.name}'s phone?`, 'It stops sharing until you connect it again. History is kept.', 'Disconnect')) { await api(`people/${u.id}/phone`, 'DELETE'); setTimeout(drawPanel, 300); } }) }, 'Disconnect'),
-        adm && u.id !== S.me.id && h('button.danger', { onclick: run(async () => { if (await ask(`Delete ${u.name}?`, 'Their whole location history is deleted too. This cannot be undone.', 'Delete person')) { await api('people/' + u.id, 'DELETE'); drawPanel(); } }) }, 'Delete')); }))),
-    ...(adm ? [
-      h('section.group', {}, h('h1', {}, 'Tracking'), h('form', { onsubmit: async e => {
-        e.preventDefault(); const f = e.target, b = { units: f.units.value, emergency_number: f.emergency_number.value };
-        for (const [k] of FIELDS) b[k] = +f[k].value;
-        try { await api('config', 'PUT', b); cErr.textContent = ''; toast('Settings saved and sent to every phone'); } catch (x) { cErr.textContent = x.message; }
-      } }, FIELDS.map(([k, l, unit, min, max, help]) => h('label', {}, `${l} (${unit})`, h('input', { type: 'number', name: k, min, max, required: true, value: c[k] }), help && h('small', {}, help))),
-        h('label', {}, 'Units', h('select', { name: 'units' }, h('option', { value: 'imperial', selected: c.units === 'imperial' }, 'Miles and feet'), h('option', { value: 'metric', selected: c.units === 'metric' }, 'Kilometers and meters'))),
-        h('label', {}, 'Emergency number', h('input', { name: 'emergency_number', value: c.emergency_number, pattern: '[0-9+*#]{0,15}', inputMode: 'tel' }), h('small', {}, 'Offered as a call button after someone calls for help. Leave empty to hide it.')),
-        cErr, h('button.primary', { type: 'submit' }, 'Save tracking settings'))),
-      h('section.group', {}, h('h1', {}, 'Home Assistant'), h('div', {}, has.map(x => h('.item', {}, h('.grow', {}, h('strong', {}, x.label), h('span.fresh', {}, `Last used ${ago(x.last_used)}`)), h('button.danger', { onclick: run(async () => { await api('ha/connections/' + x.id, 'DELETE'); drawPanel(); }) }, 'Disconnect')))),
-        h('button', { onclick: run(async () => { const k = await api('ha/pair-code', 'POST', { origin: location.origin }); open(h('.pair', {}, h('h1', {}, 'Connect Home Assistant'), h('p', {}, 'In Home Assistant, open Settings, Devices & services, Add integration, choose Pring, and enter:'), h('p', {}, 'Server: ', h('code', {}, k.server)), h('p', {}, 'Code: ', h('code', {}, k.code)), h('p.soft', {}, `The code works once, for ${k.minutes} minutes.`), h('.row', {}, h('button.primary', { onclick: () => { dlg.close(); drawPanel(); } }, 'Done')))); }) }, 'Connect Home Assistant'))] : []),
-    h('section.group', {}, h('h1', {}, 'My sign-in'), h('form', { onsubmit: async e => { e.preventDefault(); const f = e.target; try { await api('me/password', 'POST', { current: f.current.value, new: f.new.value }); f.reset(); pErr.textContent = ''; toast('Password changed. Other browsers were signed out.'); } catch (x) { pErr.textContent = x.message; } } },
-      h('input', { type: 'text', autocomplete: 'username', value: S.me.username || '', hidden: true }),
-      h('label', {}, 'Current password', h('input', { type: 'password', name: 'current', required: true, autocomplete: 'current-password' })), h('label', {}, 'New password', h('input', { type: 'password', name: 'new', required: true, minLength: 10, autocomplete: 'new-password' })), pErr, h('button', { type: 'submit' }, 'Change password')),
-      h('button', { onclick: run(async () => { await api('logout', 'POST'); location.reload(); }) }, 'Sign out')));
+  const field = (label, help, control, unit) => h('label.field', {}, h('span', {}, label, help && h('small', {}, help)), h('span.ctl', {}, control, unit && h('em', {}, unit)));
+  box.replaceChildren(h('.settings', {},
+    h('section.group', {}, h('.title', {}, h('h1', {}, adm ? 'Family' : 'My phone'), adm && h('button.primary', { onclick: () => personForm() }, icon('plus'), 'Add a person')),
+      h('.people', {}, (adm ? users : [me]).map(u => { const p = who(u.id) || u; return h('.person', {}, avatar(p),
+        h('span.who', {}, h('strong', {}, u.name, !!u.admin && h('span.badge', {}, 'Admin')), h('span.fresh', {}, p.paired ? `${p.phone || 'Phone'} connected${p.app_version ? `, app ${p.app_version}` : ''}` : 'No phone connected')),
+        h('.row', {}, h('button' + (p.paired ? '' : '.primary'), { onclick: run(() => connectPhone(p)) }, icon('phone'), p.paired ? 'Replace phone' : 'Connect phone'), adm && h('button.round', { onclick: () => personForm(u), 'aria-label': `Edit ${u.name}` }, icon('edit')))); }))),
+    adm && h('section.group', {}, h('h1', {}, 'Tracking'), h('form.fields', { onsubmit: async e => {
+      e.preventDefault(); const f = e.target, b = { units: f.units.value, emergency_number: f.emergency_number.value };
+      for (const [k] of FIELDS) b[k] = +f[k].value;
+      try { await api('config', 'PUT', b); cErr.textContent = ''; toast('Settings saved and sent to every phone'); } catch (x) { cErr.textContent = x.message; }
+    } }, FIELDS.map(([k, l, unit, min, max, help]) => field(l, help, h('input', { type: 'number', name: k, min, max, required: true, value: c[k] }), unit)),
+      field('Units', null, h('select', { name: 'units' }, h('option', { value: 'imperial', selected: c.units === 'imperial' }, 'Miles and feet'), h('option', { value: 'metric', selected: c.units === 'metric' }, 'Kilometers and meters'))),
+      field('Emergency number', 'Offered as a call button after someone calls for help. Leave empty to hide it.', h('input', { name: 'emergency_number', value: c.emergency_number, pattern: '[0-9+*#]{0,15}', inputMode: 'tel' })),
+      cErr, h('.savebar', {}, h('button.primary', { type: 'submit' }, 'Save tracking settings')))),
+    adm && h('section.group', {}, h('.title', {}, h('h1', {}, 'Home Assistant'),
+      h('button', { onclick: run(async () => { const k = await api('ha/pair-code', 'POST', { origin: location.origin }); open(h('.pair', {}, h('h1', {}, 'Connect Home Assistant'), h('p', {}, 'In Home Assistant, open Settings, Devices & services, Add integration, choose Pring, and enter:'), codes(k), h('p.soft', {}, `The code works once, for ${k.minutes} minutes.`), h('.row', {}, h('button.primary', { onclick: () => { dlg.close(); drawPanel(); } }, 'Done')))); }) }, icon('plus'), 'Connect')),
+      has.length ? h('.people', {}, has.map(x => h('.person', {}, h('.dot.place', {}, placeIcon('home')), h('span.who', {}, h('strong', {}, x.label), h('span.fresh', {}, `Last used ${ago(x.last_used)}`)), h('button.danger', { onclick: run(async () => { if (await ask(`Disconnect ${x.label}?`, 'It stops getting locations and calls for help until you connect it again.', 'Disconnect')) { await api('ha/connections/' + x.id, 'DELETE'); drawPanel(); } }) }, 'Disconnect')))) : h('p.soft', {}, 'Not connected.')),
+    h('section.group', {}, h('.title', {}, h('h1', {}, 'My sign-in'), h('button', { onclick: run(async () => { await api('logout', 'POST'); location.reload(); }) }, icon('exit'), 'Sign out')),
+      h('form.fields', { onsubmit: async e => { e.preventDefault(); const f = e.target; try { await api('me/password', 'POST', { current: f.current.value, new: f.new.value }); f.reset(); pErr.textContent = ''; toast('Password changed. Other browsers were signed out.'); } catch (x) { pErr.textContent = x.message; } } },
+        h('input', { type: 'text', autocomplete: 'username', value: S.me.username || '', hidden: true }),
+        field('Current password', null, h('input', { type: 'password', name: 'current', required: true, autocomplete: 'current-password' })), field('New password', 'At least 10 characters.', h('input', { type: 'password', name: 'new', required: true, minLength: 10, autocomplete: 'new-password' })), pErr, h('.savebar', {}, h('button', { type: 'submit' }, 'Change password'))))));
 }
 
 /* ---- calls for help ---- */
+async function callForHelp() {
+  if (S.sos.some(s => s.user_id === S.me.id)) return;
+  if (!await ask('Call for help?', "This sounds an alarm on everyone's phone and shows them where your phone is. It does not contact emergency services.", 'Call for help')) return;
+  const id = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  for (let n = 0; ; n++) {
+    try { await api('sos', 'POST', { id }); return; }
+    catch (e) { toast(`Not sent yet. ${e.message} Trying again.`); if (n > 60) throw e; await new Promise(r => setTimeout(r, 3000)); }
+  }
+}
 function drawAlerts() {
   const kids = S.sos.map(s => {
     const p = who(s.user_id), mine = s.user_id === S.me.id, went = s.people.filter(x => x.responding).map(x => x.name), got = s.people.filter(x => x.delivered).length;
-    return h('.sosbar', { role: 'alert' }, h('.grow', {}, h('strong', {}, mine ? 'You called for help' : `${s.name} needs help`), h('span', {}, `Since ${clock(s.started)}${p?.fix ? `, ${whereText(p)}` : ''}. ${went.length ? `${went.join(', ')} responding.` : s.people.length ? `Reached ${got} of ${s.people.length} phones.` : 'No other phones are connected.'}`)),
+    return h('.sosbar', { role: 'alert' }, icon('alert'), h('.grow', {}, h('strong', {}, mine ? 'You called for help' : `${s.name} needs help`), h('span', {}, `Since ${clock(s.started)}${p?.fix ? `, ${whereText(p)}` : ''}. ${went.length ? `${went.join(', ')} responding.` : s.people.length ? `Reached ${got} of ${s.people.length} phones.` : 'No other phones are connected.'}`)),
       h('.row', {}, p?.fix && h('button', { onclick: () => go('person', p.id) }, 'Show on map'),
         !mine && !s.people.some(x => x.user_id === S.me.id && x.responding) && h('button', { onclick: run(() => api(`sos/${s.id}/reply`, 'POST', { state: 'responding' })) }, "I'm responding"),
         (mine || S.me.admin) && h('button.ghosted', { onclick: run(async () => { if (await ask('End this call for help?', 'Every phone stops alerting.', 'End it')) await api(`sos/${s.id}/end`, 'POST'); }) }, 'End')));
   });
-  if (!S.live && S.people.length) kids.unshift(h('.offline', {}, 'Not connected to the server. Trying again. Positions may be out of date.'));
+  if (!S.live && S.people.length) kids.unshift(h('.offline', {}, icon('alert'), 'Not connected to the server. Trying again. Positions may be out of date.'));
   $('#alerts').replaceChildren(...kids);
+  if ($('.sosbtn')) $('.sosbtn').hidden = S.sos.some(s => s.user_id === S.me.id);
   document.title = S.sos.length ? `HELP: ${S.sos.map(s => s.name).join(', ')}` : S.config.app_name || 'Pring';
 }
 
 /* ---- sign-in, setup, pairing page ---- */
-function gate(title, ...kids) { app.replaceChildren(h('main.gate', {}, h('header', {}, h('img', { src: '/static/icon.svg', alt: '' }), h('h1', {}, title)), ...kids)); }
+function gate(title, ...kids) {
+  document.body.classList.add('gated');
+  app.replaceChildren(h('main.gate', {}, h('header', {}, h('img', { src: '/static/icon.svg', alt: '' }), h('h1', {}, title)), ...kids));
+}
 function authForm(fields, button, path) {
   const err = h('p.err');
   return h('form', { onsubmit: async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { await api(path, 'POST', b); location.replace('/'); } catch (x) { err.textContent = x.message; } } },
@@ -455,10 +580,16 @@ async function start() {
   try { S.me = await api('me'); } catch { return gate(info.name, authForm([['username', 'Username', null, { autocomplete: 'username' }], ['password', 'Password', null, { type: 'password', autocomplete: 'current-password' }]], 'Sign in', 'login')); }
   const st = await api('state');
   S.config = st.config;
-  const nav = (v, t) => { const b = h('button.plain', { onclick: () => go(v) }, t); b.dataset.v = v; return b; };
-  app.replaceChildren(h('.shell', {}, h('aside.panel', {}, h('.top', {}, S.me.kind !== 'app' && h('img', { src: '/static/icon.svg', alt: '' }), S.me.kind !== 'app' && h('h2', {}, S.config.app_name), h('nav', {}, nav('people', 'Map'), nav('places', 'Places'), S.me.kind === 'web' && nav('settings', 'Settings'))), h('.scroll')), h('main.stage', {}, h('div', { id: 'map' }))));
+  const nav = (v, t, i) => { const b = h('button', { onclick: () => go(v) }, icon(i), h('span', {}, t)); b.dataset.v = v; return b; };
+  const inApp = S.me.kind === 'app';
+  const top = h('.top', {}, h('button.handle', { 'aria-label': 'Resize the panel' }), h('.brand', {}, h('img', { src: '/static/icon.svg', alt: '' }), h('span', {}, S.config.app_name)),
+    h('nav', {}, nav('people', 'Family', 'people'), nav('places', 'Places', 'pin'), S.me.kind === 'web' && nav('settings', 'Settings', 'sliders')));
+  const panel = h('aside.panel', {}, top, h('.scroll'));
+  document.body.classList.toggle('in-app', inApp);
+  app.replaceChildren(h('.shell.v-people', {}, h('main', { id: 'map' }), h('.tools', {}, h('button', { onclick: fitAll, 'aria-label': 'Show everyone', title: 'Show everyone' }, icon('fit')),
+    h('.zoom', {}, h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Zoom in' }, icon('plus')), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Zoom out' }, h('span.minus')))), panel, !inApp && h('button.sosbtn', { onclick: run(callForHelp) }, icon('help'), 'Call for help')));
+  makeSheet(top, panel); snap(1);
   makeMap($('#map')); receive(st); drawPanel(); connect();
   setInterval(() => { if (S.view === 'people') drawPanel(); if (S.view === 'person') { drawHead(); if (S.scrub == null) describe(); } drawPins(); }, 10000);
-  
 }
 start().catch(e => gate('Something went wrong', h('p', {}, e.message), h('button', { onclick: () => location.reload() }, 'Try again')));

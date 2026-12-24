@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="72dp" android:gravity="center_vertical" android:orientation="horizontal" android:paddingVertical="8dp">
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="76dp" android:gravity="center_vertical" android:orientation="horizontal" android:padding="8dp">
+<ImageView android:id="@+id/icon" android:layout_width="46dp" android:layout_height="46dp" android:layout_marginEnd="14dp" android:padding="11dp" android:background="@drawable/bubble" android:importantForAccessibility="no" />
 <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
 <TextView android:id="@+id/title" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content"  android:textStyle="bold" />
 <TextView android:id="@+id/why" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content"  android:textSize="15sp" android:textColor="@color/soft" />
 </LinearLayout>
-<com.google.android.material.button.MaterialButton android:id="@+id/fix" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginStart="12dp" android:text="@string/allow" />
-<TextView android:id="@+id/ok" style="@style/Body" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:text="@string/allowed" android:textColor="@color/teal" android:textStyle="bold" />
+<com.google.android.material.button.MaterialButton android:id="@+id/fix" android:layout_width="wrap_content" android:layout_height="wrap_content" android:minHeight="52dp" android:layout_marginStart="10dp" android:text="@string/allow" android:textColor="@color/on_sun" app:backgroundTint="@color/sun" />
+<TextView android:id="@+id/ok" style="@style/Body" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="10dp" android:text="@string/allowed" android:textColor="@color/grass" android:textStyle="bold" />
 </LinearLayout>

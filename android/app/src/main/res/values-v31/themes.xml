@@ -1,0 +1,3 @@
+<resources>
+    <style name="Pring" parent="Base.Pring"><item name="android:windowSplashScreenBackground">@color/launcher</item></style>
+</resources>

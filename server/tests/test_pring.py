@@ -1,4 +1,6 @@
 import time
+from concurrent.futures import CancelledError
+from contextlib import contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
@@ -55,6 +57,19 @@ def test_locate():
 H = {"X-Pring": "1"}
 
 
+@contextmanager
+def socket(c, headers):
+    """The test client sometimes cancels its own task while closing; that is not a server error."""
+    done = False
+    try:
+        with c.websocket_connect("/api/ws", headers=headers) as ws:
+            yield ws
+            done = True
+    except CancelledError:
+        if not done:
+            raise
+
+
 @pytest.fixture
 def c(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DATA_DIR", tmp_path)
@@ -107,7 +122,7 @@ def test_flow(c):
     a = c.get(f"/api/people/{kid}/at", params={"ts": now - 80 * MIN}).json()
     assert abs(a["lat"] - 40.02) < 1e-3 and a["segment"]["kind"] == "stay"
 
-    with c.websocket_connect("/api/ws", headers=sam) as s, c.websocket_connect("/api/ws", headers=brad) as b:
+    with socket(c, sam) as s, socket(c, brad) as b:
         assert s.receive_json()["type"] == "sync" and b.receive_json()["type"] == "sync"
         pid = c.post(f"/api/people/{kid}/ping", headers=brad).json()["id"]
         m = s.receive_json()
@@ -135,8 +150,40 @@ def test_ha(c):
     ha = {"Authorization": "Bearer " + t}
     assert c.get("/api/state", headers=ha).status_code == 200
     assert c.post("/api/places", json={"name": "x", "lat": 1, "lon": 1}, headers=ha).status_code == 403
-    with c.websocket_connect("/api/ws", headers=ha) as w:
+    with socket(c, ha) as w:
         assert w.receive_json()["type"] == "state"
         tid = c.get("/api/ha/connections").json()[0]["id"]
         c.delete("/api/ha/connections/" + tid)
     assert c.get("/api/state", headers=ha).status_code == 401
+
+
+def test_family_look_and_browser_help(c):
+    assert c.get("/api/state").json()["people"][0]["avatar"] == "bear"
+    assert c.put("/api/me/look", json={"avatar": "mom-3", "color": "#D6452F"}).status_code == 200
+    assert c.put("/api/me/look", json={"avatar": "<svg>", "color": "#D6452F"}).status_code == 422
+    assert c.get("/api/state").json()["people"][0]["avatar"] == "mom-3"
+    c.post("/api/places", json={"name": "Grandma's house", "lat": 1, "lon": 1})
+    c.post("/api/places", json={"name": "Elm Street School", "lat": 2, "lon": 1})
+    assert {p["name"][0]: p["icon"] for p in c.get("/api/state").json()["places"]} == {"E": "school", "G": "home"}
+    phone = connect(c, 1)
+    c.post("/api/points", json={"points": [{"ts": int(time.time() * 1000), "lat": 40, "lon": -75}]}, headers=phone)
+    s = c.post("/api/sos", json={"id": "f" * 32}).json()
+    assert s["lat"] == 40 and not s["ended"]
+
+
+def test_upgrade_from_1_0(tmp_path):
+    import sqlite3
+    from app.db import DB
+    f = tmp_path / "old.db"
+    old = sqlite3.connect(f)
+    old.executescript("""CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, username TEXT, pw_hash TEXT,
+      admin INTEGER, color TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE places(id INTEGER PRIMARY KEY, name TEXT NOT NULL, lat REAL, lon REAL, radius REAL);
+      INSERT INTO users VALUES(1,'Brad','b',NULL,1,'#0B7A75',1),(2,'Sam',NULL,NULL,0,'#123456',1);
+      INSERT INTO places VALUES(1,'Home',1,1,100);""")
+    old.close()
+    for _ in range(2):
+        d = DB(f)
+        assert [(u["color"], u["avatar"]) for u in d.all("SELECT * FROM users")] == [("#1769C7", "bear"), ("#123456", "bunny")]
+        assert d.one("SELECT icon FROM places")["icon"] == "home"
+        d.c.close()

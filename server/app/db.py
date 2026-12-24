@@ -46,6 +46,23 @@ CREATE TABLE IF NOT EXISTS sos_receipts(
 """
 
 
+COLORS = ["#1769C7", "#D6452F", "#1B7F4C", "#C2347A", "#A35200", "#6A4BC4", "#0E7C86", "#8A5A2B"]
+OLD_COLORS = ["#0B7A75", "#C2571A", "#5B4FC7", "#B8327A", "#2F6FB5", "#5C7F1E", "#8A5A2B", "#7A3E9D"]
+AVATARS = ["bear", "bunny", "fox", "cat", "panda", "dog"]
+ICON_WORDS = {
+    "home": "home house casa", "school": "school college university daycare class kindergarten",
+    "work": "work office job shop floor", "friends": "grandma grandpa nana papa friend mom dad aunt uncle",
+    "shop": "store market mall grocery shop walmart target costco", "gym": "gym fitness ymca pool soccer practice field",
+    "park": "park playground trail lake beach", "doctor": "doctor hospital clinic dentist pharmacy",
+    "food": "restaurant cafe coffee diner pizza", "church": "church temple mosque synagogue chapel",
+}
+
+
+def guess_icon(name: str) -> str:
+    words = set(name.lower().replace("'s", "").split())
+    return next((icon for icon, known in ICON_WORDS.items() if words & set(known.split())), "star")
+
+
 def now_ms() -> int:
     return time.time_ns() // 1_000_000
 
@@ -75,6 +92,22 @@ class DB:
         os.chmod(path, 0o600)
         self.c.row_factory = sqlite3.Row
         self.c.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;" + SCHEMA)
+        self._upgrade()
+
+    def _upgrade(self):
+        """Adds what newer versions need to a database made by an older one."""
+        def columns(table):
+            return {r["name"] for r in self.c.execute(f"PRAGMA table_info({table})")}
+        if "avatar" not in columns("users"):
+            self.c.execute("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+            for i, (uid,) in enumerate(self.c.execute("SELECT id FROM users ORDER BY id").fetchall()):
+                self.c.execute("UPDATE users SET avatar=? WHERE id=?", (AVATARS[i % len(AVATARS)], uid))
+            for old, new in zip(OLD_COLORS, COLORS):  # only colors nobody picked by hand
+                self.c.execute("UPDATE users SET color=? WHERE color=?", (new, old))
+        if "icon" not in columns("places"):
+            self.c.execute("ALTER TABLE places ADD COLUMN icon TEXT NOT NULL DEFAULT 'star'")
+            for pid, name in self.c.execute("SELECT id,name FROM places").fetchall():
+                self.c.execute("UPDATE places SET icon=? WHERE id=?", (guess_icon(name), pid))
 
     @contextmanager
     def tx(self):

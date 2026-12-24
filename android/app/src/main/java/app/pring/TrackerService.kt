@@ -49,6 +49,7 @@ class TrackerService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val pace = Pace()
     private lateinit var locator: Locator
+    private lateinit var motion: Motion
     private var wake: PowerManager.WakeLock? = null
     private var interval = 0L
     private var up = false
@@ -68,7 +69,8 @@ class TrackerService : Service() {
         up = true
         Notify.clearAttention()
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pring:tracking").apply { acquire() }
-        locator = Locator.create(this) { l -> pace.moved(l, SystemClock.elapsedRealtime()); Engine.onFix(l); main.post(::retune) }
+        motion = Motion(this) { locator.now(); main.postDelayed({ if (up) locator.now() }, 12_000) }
+        locator = Locator.create(this) { l -> pace.moved(l, SystemClock.elapsedRealtime()); motion.moved(l); Engine.onFix(l); main.post(::retune) }
         Engine.onConfig = ::retune
         Engine.fixNow = { main.post { if (up) locator.now() } }
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(net)
@@ -129,7 +131,7 @@ class TrackerService : Service() {
             up = false
             Engine.onConfig = null; Engine.fixNow = null
             main.removeCallbacksAndMessages(null)
-            locator.stop(); socket?.cancel()
+            motion.stop(); locator.stop(); socket?.cancel()
             getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(net)
             wake?.release()
         }

@@ -22,8 +22,9 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
-from . import VERSION, settings
+from . import VERSION, backup, settings
 from .db import AVATARS, COLORS, DB, check_password, digest, guess_icon, hash_password, now_ms
+from .events import movement
 from .hub import Client, Hub
 from .settings import Config
 from .tracking import Fix, Place, StayTracker, distance_m, locate, timeline
@@ -46,6 +47,8 @@ def cleanup():
     cfg, now = db.config(), now_ms()
     db.run("DELETE FROM points WHERE ts < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM pings WHERE created < ?", now - cfg.retention_days * DAY)
+    db.run("DELETE FROM events WHERE ts < ?", now - cfg.retention_days * DAY)
+    db.run("DELETE FROM drive_events WHERE ts < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM pair_codes WHERE expires < ?", now)
     db.run("DELETE FROM tokens WHERE expires < ?", now)
     old = time.time() - settings.TILE_CACHE_DAYS * 2 * 86400
@@ -64,6 +67,29 @@ async def janitor():
         await asyncio.sleep(3600)
 
 
+def minute():
+    """Once a minute: phones that went silent, and the nightly backup."""
+    cfg, now = db.config(), now_ms()
+    for p in db.all("""SELECT p.user_id, p.last_seen FROM phones p WHERE p.quiet=0 AND p.last_seen<?
+                       AND EXISTS(SELECT 1 FROM tokens t WHERE t.user_id=p.user_id AND t.kind='device')""", now - cfg.quiet_alert_min * 60_000):
+        db.run("UPDATE phones SET quiet=1 WHERE user_id=?", p["user_id"])
+        happened(p["user_id"], "quiet", now, value=str(p["last_seen"]))
+    today = time.strftime("%Y-%m-%d")
+    last = db.one("SELECT value FROM kv WHERE key='backup_day'")
+    if time.localtime().tm_hour == cfg.backup_hour and (not last or last["value"] != today):
+        db.run("INSERT OR REPLACE INTO kv VALUES('backup_day',?)", today)
+        log.info("Backed up the database to %s", backup.make(cfg.backup_keep))
+
+
+async def every_minute():
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await asyncio.to_thread(minute)
+        except Exception:
+            log.exception("The once-a-minute check failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global db
@@ -77,9 +103,10 @@ async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(
         timeout=15, follow_redirects=True,
         headers={"User-Agent": f"Pring/{VERSION} (self-hosted; +https://github.com/gigabytegrove/pring-location)"})
-    task = asyncio.create_task(janitor())
+    tasks = [asyncio.create_task(janitor()), asyncio.create_task(every_minute())]
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
     await app.state.http.aclose()
 
 
@@ -326,6 +353,7 @@ def full_state(viewer: int | None) -> dict:
     cfg, seen = db.config(), visible(viewer)
     return {"type": "state", "now": now_ms(), "version": VERSION, "config": public_config(cfg),
             "role": "friend" if is_friend(viewer) else "family",
+            "may_admin": bool((db.one("SELECT admin FROM users WHERE id=?", viewer) or {}).get("admin")),
             "people": [person_state(i, cfg, viewer) for i in sorted(seen)],
             "places": [vars(p) for p in places_for(viewer)], "sos": active_sos(viewer)}
 
@@ -340,9 +368,57 @@ def apk_info() -> dict | None:
         return None
 
 
+def notice_text(e: dict, viewer: int | None) -> dict:
+    """An event in the shape screens and phones show it."""
+    place = db.one("SELECT name,friends FROM places WHERE id=?", e["place_id"]) if e["place_id"] else None
+    if place and is_friend(viewer) and not place["friends"]:
+        place = None
+    u = db.one("SELECT name FROM users WHERE id=?", e["user_id"])
+    return {"id": e["id"], "ts": e["ts"], "user_id": e["user_id"], "name": u["name"] if u else "?", "kind": e["kind"],
+            "place": place and place["name"], "value": e["value"]}
+
+
+PLACE_EVENTS = ("arrive", "leave")
+PREF_FOR = {"low_battery": "battery", "quiet": "quiet", "location_off": "quiet"}
+
+
+def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: str | None = None):
+    """Records something, shows it on open screens, and tells the phones of whoever asked to know."""
+    eid = db.run("INSERT INTO events(ts,user_id,kind,place_id,value) VALUES(?,?,?,?,?)", ts, uid, kind, place_id, value).lastrowid
+    e = db.one("SELECT * FROM events WHERE id=?", eid)
+    for v in hub.viewers():
+        if uid in visible(v) and (shown := may_know(e, v)):
+            hub.show(v, {"type": "event", "event": shown})
+    if now_ms() - ts > 2 * 3_600_000:
+        return  # caught up after hours offline: it belongs in the list, not on a lock screen
+    for u in db.all("SELECT id,role,prefs FROM users WHERE id<>?", uid):
+        if kind in PLACE_EVENTS:
+            w = db.one("SELECT arrive,leave FROM watches WHERE viewer=? AND target=? AND place_id=?", u["id"], uid, place_id)
+            wants = bool(w and w[kind])
+        else:
+            wants = kind in PREF_FOR and json.loads(u["prefs"]).get(PREF_FOR[kind], u["role"] == "family")
+        if wants and uid in visible(u["id"]) and (shown := may_know(e, u["id"])):
+            db.run("INSERT INTO notices(event_id,to_user) VALUES(?,?)", eid, u["id"])
+            hub.send({"type": "notice", "notice": shown}, user_id=u["id"], kind="device")
+
+
+def may_know(e: dict, viewer: int | None) -> dict | None:
+    shown = notice_text(e, viewer)
+    return None if e["kind"] in PLACE_EVENTS and not shown["place"] else shown
+
+
+def help_contacts(uid: int) -> list[dict]:
+    """Numbers this person's phone texts if a call for help can't get through any other way."""
+    return [{"name": u["name"], "number": u["number"]} for u in db.all("SELECT id,name,number FROM users WHERE number<>'' AND id<>? ORDER BY id", uid)
+            if uid in visible(u["id"])]
+
+
 def phone_sync(uid: int) -> dict:
     """Everything a phone must know. Sent on every upload too, so a dropped socket loses nothing."""
+    waiting = db.all("""SELECT e.* FROM notices n JOIN events e ON e.id=n.event_id WHERE n.to_user=? AND n.delivered IS NULL
+                        AND e.ts>? ORDER BY e.ts LIMIT 20""", uid, now_ms() - 2 * 3_600_000)
     return {"config": public_config(db.config()), "sos": active_sos(uid), "app": apk_info(),
+            "notices": [n for e in waiting if (n := may_know(e, uid))], "contacts": help_contacts(uid),
             "pings": db.all("SELECT id,from_name,created FROM pings WHERE to_user=? AND delivered IS NULL AND created>?",
                             uid, now_ms() - PING_TTL_MS)}
 
@@ -375,7 +451,10 @@ def rebuild_presence():
             s = t.spot
             if old and s.place_id and s.place_id == old["place_id"] and s.start == fixes[0].ts:
                 s.start = min(s.start, old["start"])  # arrived before the window we looked at
-            save_presence(u["id"], t, left, fixes[-1].ts)
+            known = {}
+            here = t.spot.place_id if t.spot and t.spot.end - t.spot.start >= 60_000 else None
+            known["at"], known["at_end"] = here, t.spot.end  # a place drawn around someone is not an arrival
+            save_presence(u["id"], t, left, fixes[-1].ts, known)
 
 
 def left_at(closed, cfg: Config, prev):
@@ -385,9 +464,9 @@ def left_at(closed, cfg: Config, prev):
     return prev
 
 
-def save_presence(uid, tracker: StayTracker, left, last_ts):
+def save_presence(uid, tracker: StayTracker, left, last_ts, known: dict):
     db.run("INSERT OR REPLACE INTO presence VALUES(?,?)", uid,
-           json.dumps(tracker.dump() | {"left_at": left, "last_ts": last_ts}))
+           json.dumps(tracker.dump() | {"left_at": left, "last_ts": last_ts} | {k: known[k] for k in ("at", "at_end") if k in known}))
 
 
 # ---------------------------------------------------------------- setup, login, pairing
@@ -639,7 +718,14 @@ class Point(BaseModel):
     battery: int | None = Field(None, ge=0, le=100)
 
 
+class DriveEvent(BaseModel):
+    ts: int
+    kind: str = Field(pattern="^(brake|accel|phone)$")
+    value: float = Field(ge=0, le=100_000)
+
+
 class Upload(BaseModel):
+    drive: list[DriveEvent] = Field([], max_length=200)
     points: list[dict] = Field(max_length=500)  # checked one by one: a bad reading must not cost the good ones
     battery: int | None = Field(None, ge=0, le=100)
     charging: bool = False
@@ -657,6 +743,8 @@ def upload(b: Upload, who: Who = Depends(phone)):
     if len(good) < len(b.points):
         log.warning("Skipped %d unusable positions from %s", len(b.points) - len(good), who.name)
     pts = sorted((p for p in good if now - cfg.retention_days * DAY < p.ts < now + 120_000), key=lambda p: p.ts)
+    news = []
+    before = db.one("SELECT low,quiet,gps FROM phones WHERE user_id=?", uid) or {"low": 0, "quiet": 0, "gps": None}
     with db.tx():
         for p in pts:
             db.run("INSERT OR IGNORE INTO points VALUES(?,?,?,?,?,?,?,?,?)", uid, p.ts, p.lat, p.lon, p.acc,
@@ -665,14 +753,36 @@ def upload(b: Upload, who: Who = Depends(phone)):
         st = json.loads(r["state"]) if r else {}
         fresh = [p for p in pts if p.ts > st.get("last_ts", 0) and (p.acc or 0) <= cfg.max_accuracy_m]
         if fresh:
-            t, left = StayTracker.load(places(), cfg.stay_radius_m, st), st.get("left_at")
+            pl = places()
+            t, left, by_id = StayTracker.load(pl, cfg.stay_radius_m, st), st.get("left_at"), {p.id: p for p in pl}
             for p in fresh:
-                left = left_at(t.feed(Fix(p.ts, p.lat, p.lon, p.acc or 0, p.speed)), cfg, left)
-            save_presence(uid, t, left, fresh[-1].ts)
+                f = Fix(p.ts, p.lat, p.lon, p.acc or 0, p.speed)
+                left = left_at(t.feed(f), cfg, left)
+                news += movement(st, t, f, by_id)
+            save_presence(uid, t, left, fresh[-1].ts, st)
+        if cfg.driving_reports:
+            for d in b.drive:
+                if now - cfg.retention_days * DAY < d.ts < now + 120_000:
+                    db.run("INSERT OR IGNORE INTO drive_events VALUES(?,?,?,?)", uid, d.ts, d.kind, d.value)
         db.run("""INSERT INTO phones(user_id,battery,charging,gps,last_seen,app_version) VALUES(?,?,?,?,?,?)
                   ON CONFLICT(user_id) DO UPDATE SET battery=excluded.battery, charging=excluded.charging,
                   gps=excluded.gps, last_seen=excluded.last_seen, app_version=excluded.app_version""",
                uid, b.battery, b.charging, b.gps, now, b.app_version)
+        low = before["low"]
+        if b.battery is not None:
+            if b.charging or b.battery >= cfg.low_battery_pct + 10:
+                low = 0
+            elif b.battery <= cfg.low_battery_pct and not low:
+                low = 1
+        db.run("UPDATE phones SET low=?, quiet=0 WHERE user_id=?", low, uid)
+    for kind, place, ts in news:
+        happened(uid, kind, ts, place)
+    if low and not before["low"]:
+        happened(uid, "low_battery", now, value=str(b.battery))
+    if before["quiet"]:
+        happened(uid, "back", now)
+    if b.gps in ("off", "no_permission") and before["gps"] not in ("off", "no_permission", None):
+        happened(uid, "location_off", now)
     push_person(uid)
     return phone_sync(uid)
 
@@ -711,6 +821,9 @@ def history(uid: int, start: int, end: int, who: Who = Depends(signed_in)):
     fixes = load_fixes(uid, start - DAY, end, cfg.max_accuracy_m)
     segs = [s for s in timeline(fixes, places(), cfg.stay_radius_m, cfg.min_stay_s * 1000) if s["end"] >= start]
     segs = tell(segs, who)
+    for s in segs:
+        if s["kind"] == "stay" and not s["name"] and (a := db.one("SELECT address FROM addresses WHERE cell=?", cell(s["lat"], s["lon"]))):
+            s["address"] = a["address"]
     p = person_state(uid, cfg, who.user_id)
     if segs and segs[-1]["kind"] == "stay" and p["fix"] and p["fix"]["ts"] - segs[-1]["end"] < 120_000:
         segs[-1]["ongoing"] = True
@@ -733,6 +846,9 @@ def at(uid: int, ts: int, who: Who = Depends(signed_in)):
     return hit | {"segment": next((s for s in reversed(segs) if s["start"] <= ts <= s["end"]), None)}
 
 
+PhoneNumber = Field(None, max_length=24, pattern=r"^\+?[0-9 ().-]*$")
+
+
 class PersonIn(BaseModel):
     name: str = Name
     color: str = Field(COLORS[0], pattern="^#[0-9A-Fa-f]{6}$")
@@ -742,12 +858,13 @@ class PersonIn(BaseModel):
     avatar: str | None = Avatar
     role: str | None = Field(None, pattern="^(family|friend)$")  # left out = no change
     child: bool | None = None
+    number: str | None = PhoneNumber
     sees: list[int] | None = Field(None, max_length=500)  # for a friend: exactly who they may see
 
 
 @app.get("/api/people")
 def people(who: Who = Depends(admin)):
-    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
+    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
     return [r | {"sees": sorted(visible(r["id"]) - {r["id"]})} for r in rows]
 
 
@@ -757,6 +874,8 @@ def set_circle(uid: int, b: PersonIn, was: dict):
     if role == "friend":
         child = 0
     db.run("UPDATE users SET role=?, child=? WHERE id=?", role, child, uid)
+    if b.number is not None:
+        db.run("UPDATE users SET number=? WHERE id=?", b.number.strip(), uid)
     if role == "family":
         db.run("DELETE FROM sees WHERE viewer=?", uid)
     if child and not was["child"]:  # hidden from every friend from this moment, whatever was allowed before
@@ -958,6 +1077,45 @@ async def search(q: str, request: Request, lat: float | None = None, lon: float 
     return found
 
 
+def cell(lat: float, lon: float) -> str:
+    return f"{lat:.4f},{lon:.4f}"  # about 10 m
+
+
+class Spot(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+@app.post("/api/address")
+async def address(b: Spot, request: Request, who: Who = Depends(person)):
+    """The street address of one stop, looked up once and then remembered for good."""
+    global search_last
+    key = cell(b.lat, b.lon)
+    if settings.GEOCODER_URL.lower() == "off":
+        raise HTTPException(404, "Address search is turned off on this server")
+    async with search_gate:
+        if hit := await asyncio.to_thread(db.one, "SELECT address FROM addresses WHERE cell=?", key):
+            return hit
+        await asyncio.sleep(max(0, search_last + 1.1 - time.monotonic()))
+        try:
+            r = await request.app.state.http.get(settings.GEOCODER_URL + "/reverse", params={
+                "lat": f"{b.lat:.5f}", "lon": f"{b.lon:.5f}", "format": "jsonv2", "zoom": 18, "addressdetails": 1})
+            r.raise_for_status()
+            x = r.json()
+            if "display_name" not in x:
+                raise HTTPException(404, "No address is known for that spot")
+            found = search_result(x)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            log.warning("Address lookup failed: %s", type(e).__name__)
+            raise HTTPException(502, "Address search isn't answering. Try again in a moment.")
+        finally:
+            search_last = time.monotonic()
+    parts = found["detail"].split(", ")
+    text = ", ".join(dict.fromkeys([found["name"], *parts[:2]]))
+    await asyncio.to_thread(db.run, "INSERT OR REPLACE INTO addresses VALUES(?,?)", key, text)
+    return {"address": text}
+
+
 def search_result(x: dict) -> dict:
     a = x.get("address") or {}
     street = " ".join(filter(None, (a.get("house_number"), a.get("road"))))
@@ -1015,8 +1173,12 @@ def delete_place(pid: int, who: Who = Depends(person)):
 
 
 @app.put("/api/config")
-def set_config(b: Config, who: Who = Depends(admin)):
-    db.save_config(b)
+def set_config(b: dict, who: Who = Depends(admin)):
+    """Only what is sent changes, so an older page can't reset settings it doesn't know."""
+    try:
+        db.save_config(Config(**(db.config().model_dump() | b)))
+    except ValidationError as e:
+        raise RequestValidationError(e.errors())
     places_changed()
     return {"ok": True}
 
@@ -1065,6 +1227,7 @@ class SosIn(BaseModel):
     lat: float | None = Field(None, ge=-90, le=90)
     lon: float | None = Field(None, ge=-180, le=180)
     acc: float | None = None
+    reason: str = Field("help", pattern="^(help|crash)$")
 
 
 def push_sos(sid: str, who: Who) -> dict:
@@ -1079,16 +1242,18 @@ def push_sos(sid: str, who: Who) -> dict:
 def raise_sos(b: SosIn, who: Who = Depends(person)):
     if b.lat is None or b.lon is None:  # called from a browser: use where their phone last was
         if last := db.one("SELECT lat,lon,acc FROM points WHERE user_id=? ORDER BY ts DESC LIMIT 1", who.user_id):
-            b = SosIn(id=b.id, **last)
+            b = SosIn(id=b.id, reason=b.reason, **last)
     with db.tx():
         s = db.one("SELECT id FROM sos WHERE id=? AND user_id=?", b.id, who.user_id) or \
             db.one("SELECT id FROM sos WHERE user_id=? AND ended IS NULL", who.user_id)
         if not s:
-            db.run("INSERT INTO sos VALUES(?,?,?,NULL,NULL,?,?,?)", b.id, who.user_id, now_ms(), b.lat, b.lon, b.acc)
+            db.run("INSERT INTO sos(id,user_id,started,lat,lon,acc,reason) VALUES(?,?,?,?,?,?,?)", b.id, who.user_id, now_ms(), b.lat, b.lon, b.acc, b.reason)
             for t in db.all("SELECT DISTINCT user_id FROM tokens WHERE kind='device' AND user_id<>?", who.user_id):
                 if who.user_id in visible(t["user_id"]):
                     db.run("INSERT INTO sos_receipts(sos_id,user_id) VALUES(?,?)", b.id, t["user_id"])
             log.warning("SOS raised by %s", who.name)
+    if not s:
+        happened(who.user_id, "sos", now_ms(), value=b.reason)
     return push_sos(s["id"] if s else b.id, who)
 
 
@@ -1120,7 +1285,8 @@ def end_sos(sid: str, who: Who = Depends(person)):
     s = need_sos(sid, who)
     if s["user_id"] != who.user_id and not who.admin:
         raise HTTPException(403, "Only the person who called for help, or an admin, can end this")
-    db.run("UPDATE sos SET ended=?, ended_by=? WHERE id=? AND ended IS NULL", now_ms(), who.name, sid)
+    if db.run("UPDATE sos SET ended=?, ended_by=? WHERE id=? AND ended IS NULL", now_ms(), who.name, sid).rowcount:
+        happened(s["user_id"], "sos_over", now_ms(), value=who.name)
     return push_sos(sid, who)
 
 
@@ -1146,9 +1312,9 @@ async def ws(sock: WebSocket):
         await sock.send_json(first)
         while (msg := await c.queue.get()) is not None:
             # Phones only need commands; positions would just wake their radio.
-            if view and msg["type"] == "ping":
+            if view and msg["type"] in ("ping", "notice"):
                 continue  # the phone's command socket handles ringing
-            if not view and msg["type"] not in ("ping", "sos", "state"):
+            if not view and msg["type"] not in ("ping", "sos", "state", "notice"):
                 continue
             if not view and msg["type"] == "state":
                 msg = await asyncio.to_thread(phone_sync, who.user_id) | {"type": "sync"}
@@ -1168,6 +1334,140 @@ async def ws(sock: WebSocket):
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+# ---------------------------------------------------------------- alerts and activity
+
+@app.get("/api/activity")
+def activity(before: int | None = None, who: Who = Depends(signed_in)):
+    seen, out = visible(who.user_id), []
+    for e in db.all("SELECT * FROM events WHERE ts<? ORDER BY ts DESC, id DESC LIMIT 400", before or now_ms() + DAY):
+        if e["user_id"] in seen and (shown := may_know(e, who.user_id)):
+            out.append(shown)
+            if len(out) == 60:
+                break
+    return out
+
+
+class Seen(BaseModel):
+    ids: list[int] = Field(max_length=100)
+
+
+@app.post("/api/notices/seen")
+def notices_seen(b: Seen, who: Who = Depends(phone)):
+    for i in b.ids:
+        db.run("UPDATE notices SET delivered=? WHERE event_id=? AND to_user=? AND delivered IS NULL", now_ms(), i, who.user_id)
+    return {"ok": True}
+
+
+@app.get("/api/alerts")
+def my_alerts(who: Who = Depends(person)):
+    u = db.one("SELECT prefs,role,number FROM users WHERE id=?", who.user_id)
+    usual = u["role"] == "family"
+    return {"watches": db.all("SELECT target,place_id,arrive,leave FROM watches WHERE viewer=?", who.user_id),
+            "prefs": {"battery": usual, "quiet": usual} | json.loads(u["prefs"]), "number": u["number"]}
+
+
+class Prefs(BaseModel):
+    battery: bool | None = None
+    quiet: bool | None = None
+    number: str | None = PhoneNumber
+
+
+@app.put("/api/alerts")
+def set_alerts(b: Prefs, who: Who = Depends(person)):
+    old = json.loads(db.one("SELECT prefs FROM users WHERE id=?", who.user_id)["prefs"])
+    db.run("UPDATE users SET prefs=? WHERE id=?", json.dumps(old | b.model_dump(include={"battery", "quiet"}, exclude_none=True)), who.user_id)
+    if b.number is not None:
+        db.run("UPDATE users SET number=? WHERE id=?", b.number.strip(), who.user_id)
+    return {"ok": True}
+
+
+class Watch(BaseModel):
+    target: int
+    arrive: bool = False
+    leave: bool = False
+
+
+@app.put("/api/places/{pid}/alerts")
+def watch_place(pid: int, b: list[Watch], who: Who = Depends(person)):
+    """Tell me when these people come or go here. Everyone sets their own."""
+    if pid not in {p.id for p in places_for(who.user_id)}:
+        raise HTTPException(404, "No such place")
+    seen = visible(who.user_id) - {who.user_id}
+    with db.tx():
+        db.run("DELETE FROM watches WHERE viewer=? AND place_id=?", who.user_id, pid)
+        for w in b[:200]:
+            if w.target in seen and (w.arrive or w.leave):
+                db.run("INSERT OR REPLACE INTO watches VALUES(?,?,?,?,?)", who.user_id, w.target, pid, w.arrive, w.leave)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- driving
+
+DRIVE_MPS = 6.7  # 15 mph: faster than running or cycling through town
+
+
+@app.get("/api/people/{uid}/driving")
+def driving(uid: int, days: int = 7, who: Who = Depends(signed_in)):
+    need_visible(uid, who)
+    cfg, now = db.config(), now_ms()
+    if not cfg.driving_reports:
+        raise HTTPException(404, "Driving reports are turned off on this server")
+    start = now - max(1, min(days, 30)) * DAY
+    fixes = load_fixes(uid, start, now, cfg.max_accuracy_m)
+    extra = db.all("SELECT ts,kind,value FROM drive_events WHERE user_id=? AND ts>=? ORDER BY ts", uid, start)
+    pl = {p.id: p.name for p in places_for(who.user_id)}
+    segs, trips = timeline(fixes, places(), cfg.stay_radius_m, cfg.min_stay_s * 1000), []
+    for i, s in enumerate(segs):
+        if s["kind"] != "trip" or (s["max_speed"] or 0) < DRIVE_MPS * 1.5 or s["distance_m"] < 800:
+            continue
+        mine = [e for e in extra if s["start"] - 30_000 <= e["ts"] <= s["end"] + 30_000]
+        around = [segs[j]["place_id"] if 0 <= j < len(segs) and segs[j]["kind"] == "stay" else None for j in (i - 1, i + 1)]
+        trips.append({"start": s["start"], "end": s["end"], "distance_m": s["distance_m"], "max_speed": s["max_speed"],
+                      "from": pl.get(around[0]), "to": pl.get(around[1]), "brakes": sum(e["kind"] == "brake" for e in mine),
+                      "accels": sum(e["kind"] == "accel" for e in mine), "phone_s": round(sum(e["value"] for e in mine if e["kind"] == "phone"))})
+    total = lambda k: sum(t[k] for t in trips)
+    return {"trips": trips[::-1], "distance_m": total("distance_m"), "minutes": round(sum(t["end"] - t["start"] for t in trips) / 60_000),
+            "max_speed": max((t["max_speed"] for t in trips), default=0), "brakes": total("brakes"), "accels": total("accels"), "phone_s": total("phone_s")}
+
+
+# ---------------------------------------------------------------- backups
+
+@app.get("/api/backups")
+def backups(who: Who = Depends(admin)):
+    return backup.listing()
+
+
+@app.post("/api/backups")
+def backup_now(who: Who = Depends(admin)):
+    throttle("backup", limit=6, window=600)
+    return {"name": backup.make(db.config().backup_keep, by_hand=True)}
+
+
+@app.get("/api/backups/{name}")
+def backup_download(name: str, who: Who = Depends(admin)):
+    if name not in {b["name"] for b in backup.listing()}:
+        raise HTTPException(404, "No such backup")
+    return FileResponse(settings.BACKUP_DIR / name, media_type="application/gzip", filename=name)
+
+
+# ---------------------------------------------------------------- admin settings inside the phone app
+
+class Unlock(BaseModel):
+    password: str = Field(max_length=200)
+
+
+@app.post("/api/unlock")
+def unlock(b: Unlock, who: Who = Depends(phone)):
+    """An admin's phone gets admin rights for half an hour, and only with the password."""
+    throttle(f"unlock:{who.user_id}")
+    u = db.one("SELECT admin,pw_hash FROM users WHERE id=?", who.user_id)
+    if not u["admin"]:
+        raise HTTPException(403, "Only an admin can change the server's settings")
+    if not check_password(b.password, u["pw_hash"]):
+        raise HTTPException(403, "That password is wrong")
+    return {"token": db.new_token("web", who.user_id, "Settings in the app", 30 * 60_000), "minutes": 30}
 
 
 # ---------------------------------------------------------------- map tiles

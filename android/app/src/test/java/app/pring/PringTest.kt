@@ -208,6 +208,56 @@ class PringTest {
         assertNull(m.load("last-3")); assertNull(m.load("day-3-99")); assertNull(m.photo("people/3/photo/ab") { null }); assertNotNull(m.load("last-2"))
     }
 
+    private class Ride { val seen = ArrayList<String>(); var crashes = 0; val l = DriveLogic({ k, _ -> seen += k }, { crashes++ }); var t = 1_000_000L
+        fun drive(v: Double, screen: Boolean = false, jolt: Double = 0.3) { repeat(750) { t += 20; l.motion(t, jolt, jolt) }; l.fix(t, v, screen) } } // 15 s
+
+    @Test fun drivingEventsNeedBothSensors() {
+        val r = Ride(); r.drive(15.0); r.drive(15.0)
+        r.drive(9.0); assertTrue("slowing gently", r.seen.isEmpty())
+        r.drive(9.0, jolt = 5.0); assertTrue("phone sliding about", r.seen.isEmpty())
+        r.drive(2.0, jolt = 5.0); r.drive(9.0, jolt = 4.0); assertEquals(listOf("brake", "accel"), r.seen)
+        r.drive(15.0); r.drive(15.0, screen = true); r.drive(15.0, screen = true); r.drive(15.0); assertEquals("phone", r.seen.last())
+    }
+
+    @Test fun crashNeedsSpeedImpactAndAStop() {
+        fun hit(r: Ride) = r.l.motion(r.t + 5, 40.0, 60.0)
+        Ride().apply { l.watchCrash = true; drive(20.0); assertTrue(hit(this)); drive(0.5); assertEquals(1, crashes); drive(0.0); assertEquals(1, crashes) }
+        Ride().apply { l.watchCrash = true; drive(20.0); hit(this); drive(20.0); drive(0.0); assertEquals("dropped phone", 0, crashes) }
+        Ride().apply { l.watchCrash = true; drive(5.0); assertFalse(hit(this)); drive(0.0); assertEquals("too slow", 0, crashes) }
+        Ride().apply { drive(20.0); hit(this); drive(0.0); assertEquals("turned off", 0, crashes) }
+    }
+
+    @Test fun suspectedCrashWaitsForAnAnswer() {
+        val main = shadowOf(Looper.getMainLooper())
+        Crash.suspected(); main.idle(); assertTrue(Crash.until > 0); Crash.fine()
+        main.idleFor(java.time.Duration.ofSeconds(40)); settle(); assertNull(Engine.store.sosId)
+        Crash.suspected(); main.idle(); main.idleFor(java.time.Duration.ofSeconds(31)); settle()
+        assertNotNull(Engine.store.sosId); assertEquals("crash", seen.first { it.first == "/api/sos" }.second.getString("reason"))
+    }
+
+    @Test fun textsTheFamilyOnlyWhenTheServerCannotHelp() {
+        shadowOf(app).grantPermissions(android.Manifest.permission.SEND_SMS)
+        val s = Engine.store; s.sms = true; s.contacts = JSONArray("""[{"name":"Dana","number":"+1 555-0100"}]""")
+        online = false; Engine.onFix(fix(1000, 40.0)); settle()
+        Engine.callForHelp(); settle()
+        assertFalse(Texting.due(s.sosAt + 19_000)); assertTrue(Texting.due(s.sosAt + 20_000))
+        val sent = ArrayList<Pair<String, String>>(); Texting.sender = { _, _, number, text -> sent += number to text }
+        s.sosAt -= 25_000; Texting.check(); Texting.check()
+        assertEquals(1, sent.size); assertEquals("+15550100", sent[0].first)
+        assertTrue(sent[0].second, sent[0].second.startsWith("Sam needs help") && "q=40.00000,-75.00000" in sent[0].second)
+        assertTrue(s.sosTexted); assertFalse(Texting.due(s.sosAt + 600_000))
+        Engine.texted("Dana", true); assertEquals(setOf("Dana"), Engine.textedTo)
+        s.sosTexted = false; s.sosSent = true; assertFalse("the server has it", Texting.due(s.sosAt + 30_000)); assertTrue("but no phone does", Texting.due(s.sosAt + 95_000))
+        online = true
+    }
+
+    @Test fun alertsShowOnceAndAreConfirmed() {
+        val m = JSONObject("""{"type":"notice","notice":{"id":7,"ts":1000,"user_id":9,"name":"Lee","kind":"arrive","place":"School","value":null}}""").toString()
+        repeat(2) { Engine.onMessage(m) }; settle()
+        val n = shadowOf(app.getSystemService(NotificationManager::class.java)).getNotification("7", 7)
+        assertEquals("Lee arrived at School", shadowOf(n).contentTitle); assertEquals(2, count("/api/notices/seen"))
+    }
+
     @Test fun helpNeedsALongHold() {
         val a = Robolectric.buildActivity(PairActivity::class.java).setup().get(); a.setTheme(R.style.Pring)
         var n = 0; val b = HoldButton(a, null).apply { onHeld = { n++ } }
@@ -234,7 +284,9 @@ class PringTest {
         assertNotNull(v.hold)
         Engine.callForHelp(); settle()
         shot("sos", Robolectric.buildActivity(SosActivity::class.java).setup().get())
-        active = JSONArray().put(alert("a2", 9, "Lee")).put(Engine.mySos); Engine.onFix(fix(1, 40.0)); settle()
+        Engine.imSafe(); settle(); Crash.suspected(); shadowOf(Looper.getMainLooper()).idle()
+        shot("crash", Robolectric.buildActivity(CrashActivity::class.java).setup().get()); Crash.fine()
+        active = JSONArray().put(alert("a2", 9, "Lee")); Engine.onFix(fix(1, 40.0)); settle()
         shot("alarm", Robolectric.buildActivity(AlarmActivity::class.java, Intent().putExtra("id", "a2")).setup().get())
     }
 }

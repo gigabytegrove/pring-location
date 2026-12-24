@@ -15,7 +15,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import PringApi, PringAuthError, PringError
-from .const import DOMAIN, EVENT_PING, EVENT_PLACE, EVENT_SOS
+from .const import DOMAIN, EVENT_ALERT, EVENT_PING, EVENT_PLACE, EVENT_SOS
 
 _LOGGER = logging.getLogger(__name__)
 type PringConfigEntry = ConfigEntry[PringCoordinator]
@@ -100,6 +100,9 @@ class PringCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if known == bool(s["ended"]):  # newly raised, or newly ended; not a receipt update
                 self._sos_event(s, active=not s["ended"])
             self.async_set_updated_data({**old, "sos": active})
+        elif kind == "event" and msg["event"]["kind"] in ("low_battery", "quiet", "back", "location_off"):
+            e = msg["event"]
+            self.hass.bus.async_fire(EVENT_ALERT, {"person": e["name"], "person_id": e["user_id"], "kind": e["kind"], "value": e["value"]})
         elif kind == "ping_update" and msg["ping"]["answered"]:
             p = old["people"].get(msg["ping"]["to_user"], {})
             self.hass.bus.async_fire(EVENT_PING, {"person": p.get("name"), "person_id": msg["ping"]["to_user"],
@@ -114,7 +117,7 @@ class PringCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _sos_event(self, s: dict, active: bool = True) -> None:
         fix = (self.data["people"].get(s["user_id"]) or {}).get("fix") or s
-        self.hass.bus.async_fire(EVENT_SOS, {"person": s["name"], "person_id": s["user_id"], "active": active,
+        self.hass.bus.async_fire(EVENT_SOS, {"person": s["name"], "person_id": s["user_id"], "active": active, "reason": s.get("reason", "help"),
                                              "latitude": fix.get("lat"), "longitude": fix.get("lon")})
 
     def _remove_gone(self, new: dict) -> None:

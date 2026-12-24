@@ -11,6 +11,7 @@ def env(name: str, default: str = "") -> str:
 
 APP_NAME = env("PRING_NAME", "Pring")
 DATA_DIR = Path(env("PRING_DATA_DIR", "./data"))
+BACKUP_DIR = Path(env("PRING_BACKUP_DIR", str(DATA_DIR / "backups")))
 APK_PATH = Path(env("PRING_APK", "/apk/pring.apk"))
 PORT = int(env("PRING_LISTEN_PORT", "8420"))
 # The address phones use. When empty, the address in the admin's browser is used.
@@ -39,6 +40,12 @@ class Config(BaseModel):
     min_stay_s: int = Field(300, ge=60, le=3600)
     offline_after_s: int = Field(300, ge=60, le=86400)
     retention_days: int = Field(30, ge=1, le=3650)
+    low_battery_pct: int = Field(15, ge=5, le=50)
+    quiet_alert_min: int = Field(60, ge=10, le=1440)   # tell people when a phone has been silent this long
+    auto_addresses: bool = False   # off: an address is looked up only when someone asks for it
+    driving_reports: bool = True
+    backup_hour: int = Field(3, ge=0, le=23)
+    backup_keep: int = Field(14, ge=1, le=365)
     auto_update: bool = True  # phones install new versions of the app by themselves
     units: str = Field("imperial", pattern="^(imperial|metric)$")
     emergency_number: str = Field("911", pattern=r"^[0-9+*#]{0,15}$")

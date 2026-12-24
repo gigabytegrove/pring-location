@@ -116,6 +116,7 @@ class Tiles(c: Context) {
         for (f in files.sortedBy { it.lastModified() }) { if (size <= LIMIT) break; size -= f.length(); f.delete() }
     }
     fun clear() { dir.deleteRecursively() }
+    fun size() = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
     private companion object { const val FRESH = 30L * 86_400_000; const val RETRY = 15_000L; const val LIMIT = 300L * 1024 * 1024 }
 }
@@ -123,6 +124,9 @@ class Tiles(c: Context) {
 /** Answers the interface's requests: from the server when it can be reached, otherwise from this phone. */
 class Bridge(private val store: Store, private val mirror: Mirror, private val queue: Queue) {
     @Volatile var online = false
+    /** Admin rights for the settings pages, given for half an hour against the password. Only ever in memory. */
+    @Volatile var admin: String? = null
+    private val token get() = admin ?: store.token
     private val history = Regex("people/(\\d+)/history\\?start=(\\d+)&end=(\\d+)")
 
     fun handle(q: JSONObject): JSONObject {
@@ -137,9 +141,10 @@ class Bridge(private val store: Store, private val mirror: Mirror, private val q
                 }
                 method == "GET" && history.matches(path) -> history(path, out)
                 method == "GET" -> out.put("data", any(path))
-                else -> out.put("data", Net.send(store.server!!, store.token, method, path, q.optJSONObject("body")))
+                else -> out.put("data", Net.send(store.server!!, token, method, path, q.optJSONObject("body")))
             }
         } catch (e: HttpError) {
+            if (e.code == 401 && admin != null) { admin = null; return out.put("locked", true).put("error", "The settings locked themselves again. Unlock them to continue.") }
             if (e.code == 401) Engine.handler.post { Engine.upload() }
             out.put("error", e.message)
         } catch (_: IOException) {
@@ -148,7 +153,7 @@ class Bridge(private val store: Store, private val mirror: Mirror, private val q
         return out
     }
     private fun get(path: String) = JSONObject(Net.get(store.server ?: throw IOException(), store.token, path).decodeToString())
-    private fun any(path: String): Any = Net.get(store.server ?: throw IOException(), store.token, path).decodeToString().let { if (it.startsWith("[")) JSONArray(it) else JSONObject(it) }
+    private fun any(path: String): Any = Net.get(store.server ?: throw IOException(), token, path).decodeToString().let { if (it.startsWith("[")) JSONArray(it) else JSONObject(it) }
 
     private fun history(path: String, out: JSONObject) {
         val (uid, start, end) = history.matchEntire(path)!!.destructured

@@ -32,6 +32,16 @@ class Store(ctx: Context) {
     var updateTried get() = p.getLong("up_tried", 0); set(v) = p.edit { putLong("up_tried", v) }
     var updateTries get() = p.getInt("up_tries", 0); set(v) = p.edit { putInt("up_tries", v) }
 
+    var sosReason get() = str("sos_reason") ?: "help"; set(v) = put("sos_reason", v)
+    var sosAt get() = p.getLong("sos_at", 0); set(v) = p.edit { putLong("sos_at", v) }
+    var sosTexted get() = p.getBoolean("sos_texted", false); set(v) = p.edit { putBoolean("sos_texted", v) }
+    var sosTries get() = p.getInt("sos_tries", 0); set(v) = p.edit { putInt("sos_tries", v) }
+
+    /** Who to text, as the server last said. Kept here because the point is to work without it. */
+    var contacts: JSONArray get() = JSONArray(str("contacts") ?: "[]"); set(v) = put("contacts", v.toString())
+    var sms get() = p.getBoolean("sms", false); set(v) = p.edit { putBoolean("sms", v) }
+    var crash get() = p.getBoolean("crash", false); set(v) = p.edit { putBoolean("crash", v) }
+
     /** Other people's calls for help that someone already silenced on this phone. */
     var silenced: Set<String>
         get() = p.getStringSet("silenced", emptySet())!!.toSet()
@@ -43,9 +53,17 @@ class Store(ctx: Context) {
 }
 
 /** Fixes waiting to be uploaded. Nothing is dropped while the phone is offline (up to about a month at 15 s). */
-class Queue(ctx: Context) : SQLiteOpenHelper(ctx, "queue.db", null, 1) {
-    override fun onCreate(db: SQLiteDatabase) = db.execSQL("CREATE TABLE q(ts INTEGER PRIMARY KEY, json TEXT NOT NULL)")
-    override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) = Unit
+class Queue(ctx: Context) : SQLiteOpenHelper(ctx, "queue.db", null, 2) {
+    override fun onCreate(db: SQLiteDatabase) = db.execSQL("CREATE TABLE q(ts INTEGER PRIMARY KEY, json TEXT NOT NULL)").also { onUpgrade(db, 1, 2) }
+    override fun onUpgrade(db: SQLiteDatabase, a: Int, b: Int) = db.execSQL("CREATE TABLE drive(id INTEGER PRIMARY KEY, json TEXT NOT NULL)")
+
+    fun addDrive(json: JSONObject) { writableDatabase.insert("drive", null, ContentValues().apply { put("json", json.toString()) }) }
+    fun drive(): Pair<JSONArray, Long> = readableDatabase.rawQuery("SELECT id,json FROM drive ORDER BY id LIMIT 200", null).use {
+        val out = JSONArray(); var last = 0L
+        while (it.moveToNext()) { last = it.getLong(0); out.put(JSONObject(it.getString(1))) }
+        out to last
+    }
+    fun removeDrive(last: Long) { writableDatabase.delete("drive", "id <= ?", arrayOf(last.toString())) }
 
     fun add(ts: Long, json: JSONObject) {
         writableDatabase.insertWithOnConflict("q", null, ContentValues().apply { put("ts", ts); put("json", json.toString()) },
@@ -66,7 +84,7 @@ class Queue(ctx: Context) : SQLiteOpenHelper(ctx, "queue.db", null, 1) {
 
     fun removeThrough(ts: Long) { writableDatabase.delete("q", "ts <= ?", arrayOf(ts.toString())) }
     fun size() = android.database.DatabaseUtils.queryNumEntries(readableDatabase, "q")
-    fun clear() { writableDatabase.delete("q", null, null) }
+    fun clear() { writableDatabase.delete("q", null, null); writableDatabase.delete("drive", null, null) }
 
     private companion object { const val MAX = 180_000 }
 }

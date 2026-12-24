@@ -79,7 +79,7 @@ class MainActivity : Screen() {
         b.status.setOnClickListener { startActivity(Intent(this, PhoneActivity::class.java)) }
         setUpWeb()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { moveTaskToBack(true) }
+            override fun handleOnBackPressed() { if (page == null) moveTaskToBack(true) else tell(JSONObject().put("back", true)) }
         })
         handle(intent)
     }
@@ -113,6 +113,7 @@ class MainActivity : Screen() {
         val active = Engine.store.sosId != null
         b.help.setText(if (active) R.string.help_active_short else R.string.sos)
         b.help.contentDescription = getString(if (active) R.string.help_active_short else R.string.call_for_help)
+        tell(JSONObject().put("status", status()))
         if (!Engine.bridge.online) Engine.bridge.me(Engine.lastFix)?.let { tell(JSONObject().put("local", it)) }
     }
 
@@ -122,6 +123,51 @@ class MainActivity : Screen() {
         val v = DialogHelpBinding.inflate(layoutInflater)
         val d = MaterialAlertDialogBuilder(this).setTitle(R.string.help_title).setMessage(R.string.help_message).setView(v.root).setNegativeButton(R.string.cancel, null).show()
         v.hold.onHeld = { d.dismiss(); Engine.callForHelp(); startActivity(Intent(this, SosActivity::class.java)) }
+    }
+
+    // ---- what the settings pages ask the phone itself to do
+
+    private var smsAsked: Int? = null
+    private val smsAsk = registerForActivityResult(RequestPermission()) { ok ->
+        Engine.store.sms = ok
+        smsAsked?.let { tell(JSONObject().put("id", it).put("data", JSONObject().put("sms", ok))) }; smsAsked = null
+    }
+
+    private fun status() = JSONObject().put("server", Engine.store.server).put("version", BuildConfig.VERSION_NAME).put("text", TrackerService.statusText(this))
+        .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null)
+        .put("crash", Engine.store.crash).put("sms", Texting.on(this)).put("motion", Motion.possible(this))
+        .put("contacts", org.json.JSONArray(Texting.contacts().map { it.getString("name") }))
+
+    private fun app(q: JSONObject) {
+        val id = q.getInt("id"); val body = q.optJSONObject("body") ?: JSONObject(); val on = body.optBoolean("on")
+        fun answer(data: JSONObject = JSONObject()) = tell(JSONObject().put("id", id).put("data", data))
+        fun slowly(work: () -> JSONObject) { if (!io.isShutdown) io.execute {
+            val r = try { JSONObject().put("id", id).put("data", work()) } catch (e: IOException) { JSONObject().put("id", id).put("error", if (e is HttpError) e.message else getString(R.string.no_server_now)) }
+            main.post { tell(r) }
+        } }
+        when (q.getString("path").removePrefix("app/")) {
+            "status" -> slowly { status().put("maps", Engine.tiles.size()) }
+            "server" -> slowly {
+                val to = Net.cleanServer(body.optString("url")) ?: throw HttpError(0, getString(R.string.bad_server))
+                Net.problem(this, to, Engine.store.token, Engine.store.personId)?.let { throw HttpError(0, it) }
+                Engine.changeServer(to); JSONObject().put("server", to)
+            }
+            "unlock" -> slowly { val r = Net.post(Engine.store.server!!, Engine.store.token, "unlock", JSONObject().put("password", body.optString("password"))); Engine.bridge.admin = r.getString("token"); JSONObject() }
+            "clear-maps" -> slowly { Engine.tiles.clear(); JSONObject() }
+            "permissions" -> { startActivity(Intent(this, PhoneActivity::class.java)); answer() }
+            "sounds" -> { try { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) } catch (_: ActivityNotFoundException) { }; answer() }
+            "crash" -> { Engine.store.crash = on; answer() }
+            "sms" -> when {
+                !on -> { Engine.store.sms = false; answer(JSONObject().put("sms", false)) }
+                Texting.allowed(this) -> { Engine.store.sms = true; answer(JSONObject().put("sms", true)) }
+                else -> { smsAsked = id; smsAsk.launch(Manifest.permission.SEND_SMS) }
+            }
+            "help" -> { help(); answer() }
+            "update" -> { answer(); moveTaskToBack(true); main.postDelayed({ Engine.handler.post { Engine.store.updateTried = 0; Engine.store.updateTries = 0; Updater.consider(now = true) } }, 1500) }
+            "background" -> { moveTaskToBack(true); answer() }
+            "disconnect" -> { answer(); Engine.unpair() }
+            else -> tell(JSONObject().put("id", id).put("error", "This app version doesn't know that setting"))
+        }
     }
 
     // ---- the interface
@@ -135,10 +181,13 @@ class MainActivity : Screen() {
             if (!isMain) return@addWebMessageListener
             page = reply
             val q = JSONObject(m.data ?: return@addWebMessageListener)
+            b.bar.isVisible = false // the page has its own header, with the same button
             if (q.optBoolean("watch")) watch()
+            else if (q.optString("path").startsWith("app/")) app(q)
             else if (!io.isShutdown) io.execute { val a = Engine.bridge.handle(q); main.post { tell(a) } }
         }
         b.web.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(v: WebView, d: android.webkit.RenderProcessGoneDetail): Boolean { page = null; recreate(); return true }
             override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest) = serve(r.url)
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 if (r.url.toString().startsWith("$HOME/")) return false
@@ -332,6 +381,7 @@ class SosActivity : Screen() {
             MaterialAlertDialogBuilder(this).setTitle(R.string.safe_title).setMessage(R.string.safe_message)
                 .setPositiveButton(R.string.safe) { _, _ -> Engine.imSafe() }.setNegativeButton(R.string.cancel, null).show()
         }
+        b.text.setOnClickListener { try { startActivity(Texting.compose()) } catch (_: ActivityNotFoundException) { b.text.isVisible = false } }
         b.call.setOnClickListener { try { startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number(), null))) } catch (_: ActivityNotFoundException) { b.call.isVisible = false } }
     }
     private fun number() = Engine.store.config.optString("emergency_number", "911")
@@ -351,8 +401,35 @@ class SosActivity : Screen() {
             got.isEmpty() -> getString(R.string.sos_no_phones_yet)
             else -> getString(R.string.sos_reached, got.joinToString { it.getString("name") })
         }
+        val byHand = Texting.contacts().isNotEmpty() && Engine.textedTo.isEmpty() && !Texting.on(this) && !s.sosEnding
+        b.text.isVisible = byHand
+        if (Engine.textedTo.isNotEmpty()) b.detail.append("\n" + getString(R.string.sos_texted, Engine.textedTo.joinToString()))
         b.call.isVisible = number().isNotEmpty(); b.call.text = getString(R.string.call_number, number())
         b.safe.isEnabled = !s.sosEnding
+    }
+}
+
+/** "Are you OK?" after a suspected crash. */
+class CrashActivity : Screen() {
+    private lateinit var b: ActivityCrashBinding
+    private val main = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable { override fun run() { draw(); main.postDelayed(this, 250) } }
+    override fun onCreate(s: Bundle?) {
+        super.onCreate(s)
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
+        else @Suppress("DEPRECATION") window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        b = ActivityCrashBinding.inflate(layoutInflater); show(b.root)
+        b.fine.setOnClickListener { Crash.fine(); finish() }
+        b.now.setOnClickListener { Crash.call() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() = Unit }) // a stray swipe must not count as an answer
+    }
+    override fun onResume() { super.onResume(); main.post(tick) }
+    override fun onPause() { super.onPause(); main.removeCallbacks(tick) }
+    override fun draw() {
+        if (Crash.until == 0L) { if (Engine.store.sosId != null) startActivity(Intent(this, SosActivity::class.java)); finish(); return }
+        val left = ((Crash.until - android.os.SystemClock.elapsedRealtime() + 999) / 1000).coerceAtLeast(0).toInt()
+        b.detail.text = resources.getQuantityString(R.plurals.crash_text, left, left)
     }
 }
 
@@ -382,7 +459,7 @@ class AlarmActivity : Screen() {
 
     override fun draw() {
         val s = alert() ?: run { finish(); return }
-        b.title.text = getString(R.string.needs_help, s.getString("name"))
+        b.title.text = getString(if (s.optString("reason") == "crash") R.string.may_have_crashed else R.string.needs_help, s.getString("name"))
         var mine = false; val names = ArrayList<String>()
         s.getJSONArray("people").each { if (!it.isNull("responding")) { if (it.getInt("user_id") == Engine.store.personId) mine = true else names += it.getString("name") } }
         b.detail.text = listOfNotNull(if (mine) getString(R.string.you_responding, s.getString("name")) else null,

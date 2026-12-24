@@ -92,4 +92,26 @@
     <string name="change_address_text">Use this when your server moved or got a public address. You stay connected and keep everything.</string>
     <string name="save">Save</string>
     <string name="other_server">%1$s answers, but it isn\'t the server this phone is connected to.</string>
+    <string name="ch_news">Arrivals and phone alerts</string>
+    <string name="n_arrive">%1$s arrived at %2$s</string>
+    <string name="n_leave">%1$s left %2$s</string>
+    <string name="n_battery">%1$s\'s phone is at %2$s%%</string>
+    <string name="n_quiet">No signal from %1$s\'s phone</string>
+    <string name="n_off">Location was turned off on %1$s\'s phone</string>
+    <string name="may_have_crashed">%1$s may have crashed</string>
+    <string name="crash_title">Are you OK?</string>
+    <string name="crash_short">This looks like a crash. Tap to answer.</string>
+    <plurals name="crash_text">
+        <item quantity="one">This looks like a crash. Your family is called in %1$d second.</item>
+        <item quantity="other">This looks like a crash. Your family is called in %1$d seconds.</item>
+    </plurals>
+    <string name="crash_now">Call for help now</string>
+    <string name="sms_help">%1$s needs help. Pring couldn\'t reach its server, so this is a text.</string>
+    <string name="sms_crash">%1$s may have been in a crash and didn\'t answer. Pring couldn\'t reach its server, so this is a text.</string>
+    <string name="sms_where">Position at %1$s: %2$s</string>
+    <string name="sms_nowhere">Position unknown.</string>
+    <string name="sms_safe">%1$s ended the call for help and is safe.</string>
+    <string name="sos_texted">Text sent to %1$s.</string>
+    <string name="text_family">Text my family</string>
+    <string name="no_server_now">Can\'t reach the server. Check your connection and try again.</string>
 </resources>

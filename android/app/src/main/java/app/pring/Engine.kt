@@ -94,14 +94,16 @@ object Engine {
             do {
                 val (points, last) = queue.batch()
                 val (level, charging) = battery()
-                val body = JSONObject().put("points", points).put("charging", charging).put("gps", gpsState())
+                val (drives, lastDrive) = queue.drive()
+                val body = JSONObject().put("points", points).put("drive", drives).put("charging", charging).put("gps", gpsState())
                     .put("app_version", Net.VERSION).apply { level?.let { put("battery", it) } }
                 val reply = try { Net.post(server, token, "points", body) } catch (e: HttpError) {
                     if (e.code != 422) throw e
                     Log.e(TAG, "Server refused a batch of ${points.length()} locations; skipping it", e)
-                    queue.removeThrough(last); continue
+                    queue.removeThrough(last); queue.removeDrive(lastDrive); continue
                 }
                 if (points.length() > 0) queue.removeThrough(last)
+                if (drives.length() > 0) queue.removeDrive(lastDrive)
                 lastUpload = SystemClock.elapsedRealtime(); lastError = null
                 sync(reply)
             } while (queue.size() > 0)
@@ -113,6 +115,10 @@ object Engine {
             Log.e(TAG, "Unreadable reply from the server", e); lastError = "The server sent a reply this app can't read. Update the app."
         }
         changed()
+    }
+
+    fun driveEvent(kind: String, value: Double) = handler.post {
+        if (store.paired) queue.addDrive(JSONObject().put("ts", System.currentTimeMillis()).put("kind", kind).put("value", value))
     }
 
     /** Called every interval, so the server hears from us even when GPS has nothing new. */
@@ -129,7 +135,7 @@ object Engine {
 
     fun heartbeat(interval: Long) = handler.post {
         if (store.paired) { keepCopy(); Updater.consider() }
-        pushSos()
+        pushSos(); Texting.check()
         if (SystemClock.elapsedRealtime() - lastUpload > interval * 3 / 2) upload()
     }
 
@@ -141,6 +147,7 @@ object Engine {
             when (m.getString("type")) {
                 "sync" -> sync(m)
                 "ping" -> pinged(m.getJSONObject("ping"))
+                "notice" -> notices(JSONArray().put(m.getJSONObject("notice")))
                 "sos" -> oneSos(m.getJSONObject("sos"))
             }
             changed()
@@ -151,6 +158,8 @@ object Engine {
         val cfg = j.getJSONObject("config")
         if (cfg.toString() != store.config.toString()) { store.config = cfg; onConfig?.let { main.post(it) } }
         Updater.offered(j.optJSONObject("app")); move()
+        j.optJSONArray("contacts")?.let { if (it.toString() != store.contacts.toString()) store.contacts = it }
+        j.optJSONArray("notices")?.let(::notices)
         j.getJSONArray("pings").each(::pinged)
         val active = ArrayList<JSONObject>().apply { j.getJSONArray("sos").each { add(it) } }
         val mine = active.firstOrNull { it.getInt("user_id") == store.personId }
@@ -173,6 +182,15 @@ object Engine {
             if (known) Notify.sosOver(id, s.getString("name"), s.optString("ended_by"))
             if (alerts.none { it.getString("id") !in store.silenced }) Siren.stop()
         } else incoming(s)
+    }
+
+    private val told = LinkedHashSet<Long>()
+    /** Arrivals, low batteries and silent phones that this person asked to hear about. */
+    private fun notices(list: JSONArray) {
+        val ids = JSONArray()
+        list.each { n -> val id = n.getLong("id"); ids.put(id); if (told.add(id)) Notify.notice(n) }
+        while (told.size > 300) told.remove(told.first())
+        if (ids.length() > 0) quietly { Net.post(store.server!!, store.token, "notices/seen", JSONObject().put("ids", ids)) }
     }
 
     private fun pinged(p: JSONObject) {
@@ -216,15 +234,25 @@ object Engine {
 
     // ------------------------------------------------------------ I need help
 
-    fun callForHelp() {
-        if (store.sosId == null) { store.sosSent = false; store.sosEnding = false; store.sosId = UUID.randomUUID().toString() }
+    /** Who a text really went out to, for the help screen. */
+    @Volatile var textedTo: Set<String> = emptySet(); private set
+    fun texted(name: String, ok: Boolean) {
+        if (ok) textedTo = textedTo + name else store.sosTexted = textedTo.isNotEmpty() // nobody got it: try again
+        changed()
+    }
+
+    fun callForHelp(reason: String = "help") {
+        if (store.sosId == null) {
+            store.sosReason = reason; store.sosAt = System.currentTimeMillis(); store.sosTexted = false; store.sosTries = 0; textedTo = emptySet()
+            Texting.arm()
+            store.sosSent = false; store.sosEnding = false; store.sosId = UUID.randomUUID().toString() }
         changed()
         Net.cancelUploads() // an upload stuck on a bad connection must not hold this up
         handler.postAtFrontOfQueue { pushSos(); onConfig?.let { main.post(it) }; fixNow?.invoke() }
     }
 
     fun imSafe() {
-        store.sosEnding = true; changed()
+        Texting.safe(); store.sosEnding = true; changed()
         handler.post { pushSos() }
     }
 
@@ -241,7 +269,7 @@ object Engine {
                 mySosEnded()
             } else if (!store.sosSent) {
                 val at = lastFix
-                val s = Net.post(server, store.token, "sos", JSONObject().put("id", id).apply {
+                val s = Net.post(server, store.token, "sos", JSONObject().put("id", id).put("reason", store.sosReason).apply {
                     if (at != null) { put("lat", at.latitude); put("lon", at.longitude); if (at.hasAccuracy()) put("acc", at.accuracy.toDouble()) }
                 })
                 if (s.isNull("ended")) mySosIs(s) else mySosEnded()

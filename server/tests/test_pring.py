@@ -254,7 +254,7 @@ def test_app_update_offer(c, monkeypatch, tmp_path):
     sync = lambda: c.post("/api/points", json={"points": [], "app_version": "1.3.0 (29909000)"}, headers=me).json()
     assert sync()["app"] is None and sync()["config"]["public_url"] == "https://pring.test"
     apk.write_bytes(b"12345")
-    info = {"code": 29909001, "name": "1.3.1", "sha256": "ab", "size": 5, "package": "app.pring"}
+    info = {"code": 29909001, "name": "1.3.1", "sha256": "ab", "size": 5, "package": "app.pring", "native": ""}
     apk.with_suffix(".json").write_text(json.dumps(info | {"source": "x"}))
     assert sync()["app"] == info and c.get("/download/pring.apk").content == b"12345"
     apk.write_bytes(b"123456")  # half-way through a new build
@@ -758,3 +758,10 @@ def test_face_pictures(c):
     assert r.headers["content-type"] == "image/png" and r.content.endswith(b"xyz")
     c.put("/api/people/2", json={"name": "Jen", "color": "#000000"}, headers=H)
     assert face() is None  # drawn again with the new color
+
+
+def test_one_version_everywhere():
+    from pathlib import Path
+    from app import VERSION
+    root = Path(main.__file__).parent.parent
+    assert json.loads((root / "static/version.json").read_text())["version"] == VERSION

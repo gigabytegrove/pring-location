@@ -37,18 +37,20 @@ class PringTest {
     private val seen = CopyOnWriteArrayList<Pair<String, JSONObject>>()
     @Volatile private var online = true
     @Volatile private var active = JSONArray()
+    @Volatile private var apk: ByteArray? = null
+    @Volatile private var onOffer: JSONObject? = null
     private val app: App = ApplicationProvider.getApplicationContext()
 
     private fun config() = JSONObject("""{"ping_interval_s":15,"stationary_interval_s":60,"stationary_after_s":300,"sos_interval_s":5,"emergency_number":"911"}""")
     private fun alert(id: String, uid: Int, name: String) = JSONObject("""{"id":"$id","user_id":$uid,"name":"$name","started":1,"ended":null,"lat":40.0,"lon":-75.0,
         "people":[{"user_id":1,"name":"Brad","delivered":5,"responding":null},{"user_id":3,"name":"Dana","delivered":5,"responding":6}]}""")
-    private fun syncBody() = JSONObject().put("config", config()).put("pings", JSONArray()).put("sos", active)
+    private fun syncBody() = JSONObject().put("config", config()).put("pings", JSONArray()).put("sos", active).apply { onOffer?.let { put("app", it) } }
 
     @Before fun setUp() {
         web.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (!online) return MockResponse().setResponseCode(503)
-                if (request.path!!.startsWith("/download/")) return MockResponse().setBody("new build")
+                if (request.path!!.startsWith("/download/")) return MockResponse().setBody(okio.Buffer().write(apk ?: "new build".toByteArray()))
                 val path = request.path!!; val body = request.body.readUtf8().let { if (it.startsWith("{")) JSONObject(it) else JSONObject() }
                 seen += path to body
                 val r = when {
@@ -175,37 +177,80 @@ class PringTest {
 
     @Test fun updatesWaitForAGoodMoment() {
         val sum = java.security.MessageDigest.getInstance("SHA-256").digest("new build".toByteArray()).joinToString("") { "%02x".format(it) }
-        val app1 = JSONObject().put("code", 99).put("name", "9").put("size", 9).put("sha256", sum)
+        val app1 = JSONObject().put("code", 99).put("name", "9").put("size", 9).put("sha256", sum); val s = Engine.store
+        shadowOf(app.packageManager).setCanRequestPackageInstalls(false); Engine.visible = 1; val now = System.currentTimeMillis() + 1000
+        Updater.offered(JSONObject(app1.toString()).put("code", BuildConfig.VERSION_CODE)); assertFalse(Updater.ready(now))
+        Updater.offered(app1); assertTrue("downloading needs no permission and no closed app", Updater.ready(now)); assertFalse(Updater.needsLeave)
+        s.sosId = "x"; assertFalse(Updater.ready(now)); s.sosId = null
+        s.config = config().put("auto_update", false); assertFalse(Updater.ready(now)); assertEquals("off", Updater.report().getString("state")); s.config = config()
+        assertNull(Updater.fetch(JSONObject(app1.toString()).put("sha256", "00"))); assertNull(Updater.fetch(JSONObject(app1.toString()).put("size", 4)))
         assertEquals("new build", Updater.fetch(app1)!!.readText())
-        assertNull(Updater.fetch(JSONObject(app1.toString()).put("sha256", "00")))
-        assertNull(Updater.fetch(JSONObject(app1.toString()).put("size", 4)))
-
-        shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
-        Engine.visible = 0 // other tests leave their screens open
-        val now = System.currentTimeMillis() + 1000
-        Updater.offered(JSONObject(app1.toString()).put("code", BuildConfig.VERSION_CODE)); assertFalse(Updater.ready(now, false))
-        Updater.offered(app1); assertTrue(Updater.ready(now, false))
-        assertFalse("mobile data waits a day", Updater.ready(now, true)); assertTrue(Updater.ready(now + 25 * 3_600_000, true))
-        Engine.visible++; assertFalse(Updater.ready(now, false)); Engine.visible--
-        Engine.store.sosId = "x"; assertFalse(Updater.ready(now, false)); Engine.store.sosId = null
-        Engine.store.updateTried = now; Engine.store.updateTries = 1; assertFalse(Updater.ready(now + 60_000, false)); assertTrue(Updater.ready(now + 3_700_000, false))
-        Engine.store.config = config().put("auto_update", false); assertFalse(Updater.ready(now + 3_700_000, false))
-        // Asked for by an admin: right away, even so. Never during a call for help.
-        assertEquals("off", Updater.report().getString("state"))
-        val ask = JSONObject(app1.toString()).put("force", 5L); Engine.visible++
-        Updater.offered(ask); assertTrue(Updater.ready(now, true)); assertEquals("soon", Updater.report().getString("state"))
-        Engine.store.sosId = "x"; assertFalse(Updater.ready(now, true)); assertEquals("sos", Updater.report().getString("state")); Engine.store.sosId = null
-        Engine.store.updateTried = now; Engine.store.updateTries = 1; Updater.ended("failed:No room"); settle() // reported to the server at once
-        Updater.offered(ask); assertFalse("the same request doesn't loop", Updater.ready(now + 60_000, true))
-        assertEquals("No room", Updater.report().getString("note"))
-        Updater.offered(JSONObject(ask.toString()).put("force", 6L)); assertTrue("asked again", Updater.ready(now, true)); Engine.visible--
-        shadowOf(app.packageManager).setCanRequestPackageInstalls(false); assertFalse(Updater.ready(now, true)); assertEquals("permission", Updater.report().getString("state"))
-        shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
-        // A newer build doesn't start the wait for Wi-Fi over.
-        Engine.store.config = config(); Updater.offered(app1); Engine.store.updateSeen = 1000L
-        Updater.offered(JSONObject(app1.toString()).put("code", 100)); assertEquals(1000L, Engine.store.updateSeen)
+        // Downloaded. From here it is about Android's installer.
+        assertFalse(Updater.ready(now)); assertTrue(Updater.needsLeave); assertEquals("permission", Updater.report().getString("state"))
+        shadowOf(app.packageManager).setCanRequestPackageInstalls(true); assertEquals("open", Updater.report().getString("state"))
+        Engine.visible = 0; assertTrue(Updater.ready(now)); assertEquals("soon", Updater.report().getString("state"))
+        s.updateTried = now; s.updateTries = 1; assertFalse(Updater.ready(now + 60_000)); assertTrue(Updater.ready(now + 3_700_000))
+        // Asked for by an admin: even with the app open. Never during a call for help, and the same request doesn't loop.
+        Engine.visible = 1; val ask = JSONObject(app1.toString()).put("force", 5L); Updater.offered(ask); assertTrue(Updater.ready(now))
+        s.sosId = "x"; assertFalse(Updater.ready(now)); assertEquals("sos", Updater.report().getString("state")); s.sosId = null
+        s.updateTried = now; s.updateTries = 1; Updater.ended("failed:No room"); settle(); Updater.offered(ask)
+        assertFalse(Updater.ready(now + 60_000)); assertEquals("No room", Updater.report().getString("note"))
+        Updater.offered(JSONObject(ask.toString()).put("force", 6L)); assertTrue("asked again", Updater.ready(now)); Engine.visible = 0
         Updater.offered(null); assertEquals("current", Updater.report().getString("state"))
     }
+
+    /** A build as the server makes it: a zip with the screens in assets/, signed with some key. */
+    private fun build(key: String, vararg files: Pair<String, String>): java.io.File {
+        val dir = java.io.File("build/test-keys").apply { mkdirs() }; val ks = java.io.File(dir, "$key.p12")
+        if (!ks.isFile) assertEquals(0, ProcessBuilder(System.getProperty("java.home") + "/bin/keytool", "-genkeypair", "-keystore", ks.path, "-storetype", "PKCS12", "-alias", "k",
+            "-keyalg", "RSA", "-keysize", "2048", "-validity", "9999", "-storepass", "password", "-dname", "CN=$key").inheritIO().start().waitFor())
+        val store = java.security.KeyStore.getInstance("PKCS12").apply { ks.inputStream().use { load(it, "password".toCharArray()) } }
+        val plain = java.io.File.createTempFile("plain", ".apk"); val out = java.io.File.createTempFile("signed", ".apk")
+        java.util.zip.ZipOutputStream(plain.outputStream()).use { z -> z.putNextEntry(java.util.zip.ZipEntry("AndroidManifest.xml")); z.write(manifest); z.closeEntry(); files.forEach { (n, t) -> z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(t.toByteArray()); z.closeEntry() } }
+        val cert = store.getCertificate("k") as java.security.cert.X509Certificate; certs[key] = java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
+        com.android.apksig.ApkSigner.Builder(listOf(com.android.apksig.ApkSigner.SignerConfig.Builder("k", store.getKey("k", "password".toCharArray()) as java.security.PrivateKey, listOf(cert)).build()))
+            .setInputApk(plain).setOutputApk(out).setMinSdkVersion(26).setV1SigningEnabled(false).setV2SigningEnabled(true).build().sign()
+        return out
+    }
+    private val certs = HashMap<String, String>()
+    /** The app's own, as compiled for these tests. */
+    private val manifest by lazy {
+        val p = java.util.Properties().apply { PringTest::class.java.getResourceAsStream("/com/android/tools/test_config.properties").use { load(it) } }
+        java.util.zip.ZipFile(p.getProperty("android_resource_apk")).use { z -> z.getInputStream(z.getEntry("AndroidManifest.xml")).readBytes() }
+    }
+    private fun screens(version: String, needs: Int = 1) = arrayOf("assets/version.json" to """{"version":"$version","needs":$needs}""", "assets/index.html" to "page $version", "assets/app.js" to "js", "classes.dex" to "code")
+
+    @Test fun newScreensNeedNoInstaller() {
+        val first = build("ours", *screens("9.0")); val was = Ui.own; Ui.own = { setOf(certs["ours"]!!) }
+        try {
+            assertTrue(Ui.trusted(app, first))
+            assertFalse("someone else's key", Ui.trusted(app, build("theirs", *screens("9.0"))))
+            val bent = java.io.File.createTempFile("bent", ".apk").apply { val b = first.readBytes(); val i = String(b, Charsets.ISO_8859_1).indexOf("version.json") - 8; b[i] = (b[i] + 1).toByte(); writeBytes(b) }
+            assertFalse("changed after signing", Ui.trusted(app, bent)); assertFalse(Ui.trusted(app, java.io.File.createTempFile("not", ".apk")))
+
+            // Only the screens changed: that is the whole update.
+            shadowOf(app.packageManager).setCanRequestPackageInstalls(false); Engine.visible = 1; apk = first.readBytes()
+            fun offer(f: java.io.File, code: Int, made: String) = JSONObject().put("code", code).put("name", "x").put("size", f.length()).put("native", made)
+                .put("sha256", java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) })
+            offer(first, 900, BuildConfig.NATIVE).let { onOffer = it; settle(); Updater.offered(it); assertTrue(Updater.ready(System.currentTimeMillis())); Updater.update(it) }
+            assertEquals("page 9.0", Ui.open(app, "index.html").reader().readText()); assertEquals("9.0 (900)", Net.VERSION); assertNull(Updater.waiting)
+            assertThrows(java.io.IOException::class.java) { Ui.open(app, "../../shared_prefs/pring.xml") }
+            Ui.init(app); assertEquals("after a restart", "9.0 (900)", Net.VERSION); Engine.store.clear(); assertEquals("after leaving the server", 900, Engine.store.uiCode)
+            Engine.store.apply { server = web.url("/").toString().trimEnd('/'); token = "t"; personId = 2; config = config() }
+
+            // The app underneath changed too: the screens go first, the rest waits for Android.
+            val second = build("ours", *screens("9.1")); apk = second.readBytes()
+            offer(second, 901, "other").let { onOffer = it; settle(); Updater.offered(it); Updater.update(it) }
+            assertEquals("page 9.1", Ui.open(app, "index.html").reader().readText()); assertEquals(BuildConfig.VERSION_CODE, Ui.build); assertEquals("permission", Updater.report().getString("state"))
+
+            // Screens that need a newer app are left alone, and ones that never open are dropped for good.
+            val third = build("ours", *screens("9.2", needs = Ui.API + 1)); assertFalse(Ui.adopt(third, 902, "other")); assertEquals(901, Ui.code)
+            assertFalse(Ui.proven); Ui.discard(); assertEquals(0, Ui.code); assertFalse(Ui.adopt(second, 901, "other"))
+            assertThrows(java.io.IOException::class.java) { Ui.adopt(build("ours", "assets/../../evil" to "x"), 903, "x") }
+        } finally { Ui.own = was; apk = null; onOffer = null; settle(); Engine.visible = 0; Updater.offered(null); Engine.store.apply { uiCode = 0; uiGood = 0; uiBad = 0 }; Ui.init(app) }
+    }
+
+    @Test fun thePackedScreensFitThisApp() = assertTrue(JSONObject(app.assets.open("version.json").reader().readText()).getInt("needs") <= Ui.API)
 
     private fun at(h: Int, m: Int) = java.util.Calendar.getInstance().apply { set(2026, 8, 14, h, m, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
 
@@ -342,7 +387,7 @@ class PringTest {
         answer(arrayOf(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION))
         val opened = generateSequence { shadowOf(go).nextStartedActivityForResult }.map { it.intent.action }.toList()
         assertEquals(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, opened.first()) // newest first
-        assertTrue(Access.missing(app) <= 2) // installing updates and hiding the notification are never part of it
+        assertTrue(Access.missing(app) <= 3) // hiding the notification, texting and trip mode are never part of it
         shadowOf(app).denyPermissions(perms, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
     }
 

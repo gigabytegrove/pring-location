@@ -102,13 +102,14 @@ class MainActivity : Screen() {
     override fun onStart() {
         super.onStart()
         if (!Engine.store.paired || !::b.isInitialized) return
-        TrackerService.start(this, visible = true)
+        TrackerService.start(this, visible = true); swap()
         if (page != null) watch()
     }
     override fun onStop() {
         super.onStop()
         main.removeCallbacksAndMessages(RETRY); socket?.cancel(); socket = null; Engine.bridge.online = false
         if (::b.isInitialized) io.execute { Engine.mirror.flush() }
+        swap()
     }
     override fun onDestroy() { io.shutdown(); if (::b.isInitialized) b.web.destroy(); super.onDestroy() }
 
@@ -121,6 +122,7 @@ class MainActivity : Screen() {
         val active = Engine.store.sosId != null
         b.help.setText(if (active) R.string.help_active_short else R.string.sos)
         b.help.contentDescription = getString(if (active) R.string.help_active_short else R.string.call_for_help)
+        if (Ui.hurry && shown >= 0 && shown != Ui.code) { Ui.hurry = false; load() }
         tell(JSONObject().put("status", status()))
         if (!Engine.bridge.online) Engine.bridge.me(Engine.lastFix)?.let { tell(JSONObject().put("local", it)) }
     }
@@ -135,7 +137,7 @@ class MainActivity : Screen() {
 
     // ---- what the settings pages ask the phone itself to do
 
-    private fun status() = JSONObject().put("server", Engine.store.server).put("version", BuildConfig.VERSION_NAME).put("text", TrackerService.statusText(this))
+    private fun status() = JSONObject().put("server", Engine.store.server).put("version", Ui.name).put("text", TrackerService.statusText(this))
         .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null).put("updating", Updater.report())
         .put("nav", Engine.store.nav && Navigation.allowed(this)).put("widgets", android.appwidget.AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported)
         .put("crash", Engine.store.crash).put("hide", Engine.store.hideNote).put("hide_ok", Access.quiet(this)).put("motion", Motion.possible(this))
@@ -166,7 +168,7 @@ class MainActivity : Screen() {
             "face" -> slowly { Engine.mirror.setFace(body.getInt("person"), android.util.Base64.decode(body.getString("png"), android.util.Base64.DEFAULT)); JSONObject() }
             "help" -> { help(); answer() }
             "update" -> {
-                val may = Access.install(this)
+                val may = !Updater.needsLeave
                 if (may) Engine.handler.post { Updater.insist() } else startActivity(Intent(this, PhoneActivity::class.java))
                 answer(JSONObject().put("allowed", may))
             }
@@ -188,7 +190,7 @@ class MainActivity : Screen() {
             page = reply
             val q = JSONObject(m.data ?: return@addWebMessageListener)
             b.bar.isVisible = false // the page has its own header, with the same button
-            if (q.optBoolean("watch")) { watch(); go() }
+            if (q.optBoolean("watch")) { Ui.works(); watch(); go() }
             else if (q.optString("path").startsWith("app/")) app(q)
             else if (!io.isShutdown) io.execute {
                 if (q.optString("path") == "messages/seen") Notify.messagesRead()
@@ -209,19 +211,27 @@ class MainActivity : Screen() {
                 pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)); return true
             }
         }
-        b.web.loadUrl("$HOME/")
+        load()
     }
+
+    /** Which screens are on display. New ones are swapped in while nobody is looking, or at once if someone asked for the update. */
+    private var shown = -1
+    private fun load() {
+        shown = Ui.code; page = null; b.web.clearCache(true); b.web.loadUrl("$HOME/")
+        if (!Ui.proven) main.postDelayed({ if (shown == Ui.code && !Ui.proven && Engine.visible > 0 && !isDestroyed) { Ui.discard(); load() } }, 20_000)
+    }
+    private fun swap() { if (::b.isInitialized && shown >= 0 && shown != Ui.code) load() }
 
     /** Everything the page asks for is answered here; the page itself never touches the network. */
     private fun serve(u: Uri): WebResourceResponse {
         val path = u.path.orEmpty()
         if (u.toString().startsWith("$HOME/")) try {
             if (path == "/") {
-                val html = assets.open("index.html").use { it.readBytes().decodeToString() }.replace("{{name}}", getString(R.string.app_name))
+                val html = Ui.open(this, "index.html").use { it.readBytes().decodeToString() }.replace("{{name}}", getString(R.string.app_name))
                 return WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Content-Security-Policy" to
                     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"), html.byteInputStream())
             }
-            if (path.startsWith("/static/")) return WebResourceResponse(TYPES[path.substringAfterLast('.')] ?: "application/octet-stream", null, assets.open(path.removePrefix("/static/")))
+            if (path.startsWith("/static/")) return WebResourceResponse(TYPES[path.substringAfterLast('.')] ?: "application/octet-stream", null, Ui.open(this, path.removePrefix("/static/")))
             TILE.matchEntire(path)?.destructured?.let { (z, x, y) ->
                 return WebResourceResponse("image/png", null, Later { Engine.bridge.tile(Engine.tiles, z.toInt(), x.toInt(), y.toInt()) ?: ByteArray(0) })
             }
@@ -334,15 +344,16 @@ class PhoneActivity : Screen() {
         if (s == null) { draw(); if (straightOn) finish(); return }
         asked = s; val pkg = "package:$packageName".toUri()
         when {
-            refused && s != Access.Step.BATTERY && s != Access.Step.SCREEN -> { hint(s); open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
+            refused && s in listOf(Access.Step.LOCATION, Access.Step.NOTIFY, Access.Step.ALWAYS) -> { hint(s); open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
             s == Access.Step.LOCATION -> ask.launch(listOfNotNull(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray())
             s == Access.Step.NOTIFY -> if (Build.VERSION.SDK_INT >= 33) ask.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) else open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
             s == Access.Step.ALWAYS -> { hint(s); ask.launch(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) }
             s == Access.Step.BATTERY -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg))
+            s == Access.Step.UPDATE -> { hint(s); open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkg)) }
             else -> open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg))
         }
     }
-    private fun hint(s: Access.Step) = android.widget.Toast.makeText(this, if (s == Access.Step.NOTIFY) R.string.hint_notify else R.string.hint_always, android.widget.Toast.LENGTH_LONG).show()
+    private fun hint(s: Access.Step) = android.widget.Toast.makeText(this, when (s) { Access.Step.NOTIFY -> R.string.hint_notify; Access.Step.UPDATE -> R.string.hint_update; else -> R.string.hint_always }, android.widget.Toast.LENGTH_LONG).show()
     private fun open(i: Intent) { try { visit.launch(i) } catch (_: ActivityNotFoundException) { visit.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())) } }
 
     override fun onCreate(s: Bundle?) {
@@ -391,12 +402,12 @@ class PhoneActivity : Screen() {
         step(b.always, R.drawable.ic_clock, R.string.p_always, R.string.p_always_why, Access.background(this))
         step(b.battery, R.drawable.ic_battery, R.string.p_battery, R.string.p_battery_why, Access.battery(this))
         step(b.screen, R.drawable.ic_phone, R.string.p_screen, R.string.p_screen_why, Access.fullScreen(this))
+        step(b.update, R.drawable.ic_update, R.string.p_update, R.string.p_update_why, Access.install(this))
         // Nothing below matters for a first start.
         b.more.isVisible = left == 0
-        step(b.update, R.drawable.ic_update, R.string.p_update, R.string.p_update_why, Access.install(this)) { open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:$packageName".toUri())) }
         step(b.hide, R.drawable.ic_bell, R.string.p_hide, R.string.p_hide_why, Access.quiet(this)) { open(Notify.trackingSettings(this)) }
         b.hide.fix.setText(R.string.hide); b.hide.ok.setText(R.string.hidden)
-        b.version.text = getString(if (Updater.waiting != null) R.string.version_waiting else R.string.version, BuildConfig.VERSION_NAME)
+        b.version.text = getString(if (Updater.waiting != null) R.string.version_waiting else R.string.version, Ui.name)
         b.back.setText(if (left == 0) R.string.open_map else R.string.later)
     }
 

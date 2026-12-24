@@ -25,6 +25,7 @@
     <string name="setup_go">Set up now</string>
     <string name="setup_continue">Continue</string>
     <string name="hint_always">Choose \"Allow all the time\" under Location, then go back</string>
+    <string name="hint_update">Turn on the switch, then go back</string>
     <string name="hint_notify">Turn on Notifications, then go back</string>
     <string name="optional">Optional</string>
     <string name="all_allowed">All set. Everything the app needs is allowed.</string>

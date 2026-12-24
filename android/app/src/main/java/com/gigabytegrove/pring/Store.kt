@@ -28,7 +28,11 @@ class Store(ctx: Context) {
     var sosEnding get() = p.getBoolean("sos_ending", false); set(v) = p.edit(commit = true) { putBoolean("sos_ending", v) }
 
     var updateCode get() = p.getInt("up_code", 0); set(v) = p.edit { putInt("up_code", v) }
-    var updateSeen get() = p.getLong("up_seen", 0); set(v) = p.edit { putLong("up_seen", v) }
+    /** Screens newer than the app: which build they came from, its fingerprint, and whether they opened fine here. */
+    var uiCode get() = p.getInt("ui_code", 0); set(v) = p.edit(commit = true) { putInt("ui_code", v) }
+    var uiMade: String get() = p.getString("ui_made", null).orEmpty(); set(v) = p.edit(commit = true) { putString("ui_made", v) }
+    var uiGood get() = p.getInt("ui_good", 0); set(v) = p.edit { putInt("ui_good", v) }
+    var uiBad get() = p.getInt("ui_bad", 0); set(v) = p.edit { putInt("ui_bad", v) }
     var updateTried get() = p.getLong("up_tried", 0); set(v) = p.edit { putLong("up_tried", v) }
     /** The server's request to update now that was handled last, and how the last try ended: "confirm" or "failed:why". */
     var updateAsk get() = p.getLong("up_ask", 0); set(v) = p.edit { putLong("up_ask", v) }
@@ -51,7 +55,8 @@ class Store(ctx: Context) {
 
     val paired get() = server != null && token != null
     fun seconds(key: String, default: Int) = config.optInt(key, default).coerceIn(5, 86400) * 1000L
-    fun clear() = p.edit(commit = true) { clear() }
+    /** Leaving a server. The screens belong to the app, not to the server, so they stay. */
+    fun clear() { val keep = listOf(uiCode, uiGood, uiBad); val made = uiMade; p.edit(commit = true) { clear() }; uiMade = made; uiCode = keep[0]; uiGood = keep[1]; uiBad = keep[2] }
 }
 
 /** Fixes waiting to be uploaded. Nothing is dropped while the phone is offline (up to about a month at 15 s). */

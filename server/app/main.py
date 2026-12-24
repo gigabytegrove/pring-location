@@ -385,7 +385,7 @@ def apk_info() -> dict | None:
     try:
         d = json.loads(settings.APK_PATH.with_suffix(".json").read_text())
         # Mid-build the two files can disagree for a moment; offer nothing until they match.
-        return {k: d[k] for k in ("code", "name", "sha256", "size")} | {"package": d.get("package", OLD_PACKAGE)} if settings.APK_PATH.stat().st_size == d["size"] else None
+        return {k: d[k] for k in ("code", "name", "sha256", "size")} | {"package": d.get("package", OLD_PACKAGE), "native": d.get("native", "")} if settings.APK_PATH.stat().st_size == d["size"] else None
     except (OSError, ValueError, KeyError):
         return None
 

@@ -18,7 +18,9 @@
     <string name="ping_text">Tap to answer</string>
     <string name="im_ok">I\'m OK</string>
     <string name="call_for_help">Call for help</string>
-    <string name="help_active">Help is called. View status</string>
+    <string name="help_active_short">Help is called</string>
+    <string name="progress">%1$d of 5 allowed. Allow the rest so your family can always find you.</string>
+    <string name="all_allowed">All set. Everything the app needs is allowed.</string>
     <string name="help_title">Call for help?</string>
     <string name="help_message">This sounds an alarm on everyone\'s phone and shows them where you are. It does not contact emergency services.</string>
     <string name="needs_help">%1$s needs help</string>

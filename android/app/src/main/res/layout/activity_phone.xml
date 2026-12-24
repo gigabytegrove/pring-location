@@ -1,15 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true" >
-<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="24dp">
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true" >
+<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
 <TextView  style="@style/H1" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/this_phone"  />
-<TextView android:id="@+id/who" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content"  android:layout_marginTop="12dp" />
-<TextView android:id="@+id/state" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content"  android:textColor="@color/soft" android:layout_marginBottom="12dp" />
+<TextView android:id="@+id/who" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content"  android:layout_marginTop="6dp" />
+<TextView android:id="@+id/state" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content"  android:textColor="@color/soft" />
+<TextView android:id="@+id/progress" style="@style/Body" android:layout_width="match_parent" android:layout_height="wrap_content"  android:textStyle="bold" android:layout_marginTop="20dp" android:layout_marginBottom="8dp" />
+<LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/card" android:padding="8dp">
 <include android:id="@+id/location" layout="@layout/row_access" />
 <include android:id="@+id/always" layout="@layout/row_access" />
 <include android:id="@+id/notify" layout="@layout/row_access" />
 <include android:id="@+id/battery" layout="@layout/row_access" />
 <include android:id="@+id/screen" layout="@layout/row_access" />
-<com.google.android.material.button.MaterialButton android:id="@+id/back" style="@style/Big"   />
-<com.google.android.material.button.MaterialButton android:id="@+id/disconnect" style="@style/Big.Quiet" android:text="@string/disconnect_this" android:textColor="@color/sos_text" />
+</LinearLayout>
+<com.google.android.material.button.MaterialButton android:id="@+id/back" style="@style/Big"   android:layout_marginTop="18dp" />
+<com.google.android.material.button.MaterialButton android:id="@+id/disconnect" style="@style/Big.Quiet" android:text="@string/disconnect_this"  android:textColor="@color/sos_text" />
 </LinearLayout>
 </ScrollView>

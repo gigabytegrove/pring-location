@@ -34,6 +34,7 @@ class Place:
     lat: float
     lon: float
     radius: float
+    icon: str = "star"
 
 
 @dataclass

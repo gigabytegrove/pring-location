@@ -1,5 +1,14 @@
 <resources>
-    <color name="ground">#0E1D21</color><color name="card">#162A30</color><color name="ink">#E8F0F0</color>
-    <color name="soft">#9DB2B6</color><color name="teal">#7FD1C7</color><color name="on_teal">#0E1D21</color>
-    <color name="sos">#C8102E</color><color name="sos_text">#FF8A96</color>
+    <color name="ground">#141B3A</color>
+    <color name="card">#202A52</color>
+    <color name="ink">#EEF3FF</color>
+    <color name="soft">#AAB6DA</color>
+    <color name="blue">#7DB8FF</color>
+    <color name="on_blue">#101838</color>
+    <color name="wash">#2D3A6B</color>
+    <color name="sun">#FFC93C</color>
+    <color name="on_sun">#3A2A00</color>
+    <color name="grass">#5FD39A</color>
+    <color name="sos">#CF2438</color>
+    <color name="sos_text">#FF8291</color>
 </resources>

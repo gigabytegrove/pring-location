@@ -87,7 +87,7 @@ class MainActivity : Screen() {
         val blocked = !Access.all(this)
         b.status.text = if (blocked) getString(R.string.finish_setup) else TrackerService.statusText(this)
         b.status.setTextColor(getColor(if (blocked || Engine.lastError != null) R.color.sos_text else R.color.ink))
-        b.help.setText(if (Engine.store.sosId != null) R.string.help_active else R.string.call_for_help)
+        b.help.setText(if (Engine.store.sosId != null) R.string.help_active_short else R.string.call_for_help)
     }
 
     /** One button, one confirmation. */
@@ -200,15 +200,19 @@ class PhoneActivity : Screen() {
         b.who.text = getString(R.string.shares_as, s.person, s.server)
         b.state.text = TrackerService.statusText(this)
         val pkg = "package:$packageName".toUri()
-        row(b.location, R.string.p_location, R.string.p_location_why, Access.fineLocation(this)) { locationAsk.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
-        row(b.always, R.string.p_always, R.string.p_always_why, Access.background(this), Access.fineLocation(this)) { backgroundAsk.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
-        row(b.notify, R.string.p_notify, R.string.p_notify_why, Access.notifications(this)) { if (Build.VERSION.SDK_INT >= 33) notifyAsk.launch(Manifest.permission.POST_NOTIFICATIONS) else openSettings() }
-        row(b.battery, R.string.p_battery, R.string.p_battery_why, Access.battery(this)) { go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)) }
-        row(b.screen, R.string.p_screen, R.string.p_screen_why, Access.fullScreen(this)) { go(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) }
+        row(b.location, R.drawable.ic_pin, R.string.p_location, R.string.p_location_why, Access.fineLocation(this)) { locationAsk.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
+        row(b.always, R.drawable.ic_clock, R.string.p_always, R.string.p_always_why, Access.background(this), Access.fineLocation(this)) { backgroundAsk.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
+        row(b.notify, R.drawable.ic_bell, R.string.p_notify, R.string.p_notify_why, Access.notifications(this)) { if (Build.VERSION.SDK_INT >= 33) notifyAsk.launch(Manifest.permission.POST_NOTIFICATIONS) else openSettings() }
+        row(b.battery, R.drawable.ic_battery, R.string.p_battery, R.string.p_battery_why, Access.battery(this)) { go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)) }
+        row(b.screen, R.drawable.ic_phone, R.string.p_screen, R.string.p_screen_why, Access.fullScreen(this)) { go(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) }
+        val done = listOf(Access.fineLocation(this), Access.background(this), Access.notifications(this), Access.battery(this), Access.fullScreen(this)).count { it }
+        b.progress.text = if (done == 5) getString(R.string.all_allowed) else getString(R.string.progress, done)
         b.back.setText(if (Access.all(this)) R.string.open_map else R.string.later)
     }
 
-    private fun row(r: RowAccessBinding, title: Int, why: Int, ok: Boolean, enabled: Boolean = true, fix: () -> Unit) {
+    private fun row(r: RowAccessBinding, icon: Int, title: Int, why: Int, ok: Boolean, enabled: Boolean = true, fix: () -> Unit) {
+        r.icon.setImageResource(if (ok) R.drawable.ic_check else icon); r.icon.setBackgroundResource(if (ok) R.drawable.bubble_ok else R.drawable.bubble)
+        r.icon.setColorFilter(if (ok) android.graphics.Color.WHITE else getColor(R.color.on_blue))
         r.title.setText(title); r.why.setText(why); r.fix.isEnabled = enabled
         r.fix.visibility = if (ok) View.GONE else View.VISIBLE; r.ok.visibility = if (ok) View.VISIBLE else View.GONE
         r.fix.contentDescription = getString(R.string.allow_x, getString(title)); r.fix.setOnClickListener { fix() }

@@ -24,6 +24,9 @@ object Net {
         // A redirect could carry the token or a location to another host, or down to plain http.
         .followRedirects(false).build()
 
+    /** For the connection that is always open. TrackerService keeps it alive together with the uploads. */
+    private val steady by lazy { http.newBuilder().pingInterval(0, TimeUnit.SECONDS).build() }
+
     /** Accepts https anywhere, and http only where traffic stays on a private network or VPN. */
     fun cleanServer(input: String): String? {
         var s = input.trim().trimEnd('/')
@@ -78,5 +81,5 @@ object Net {
     fun pair(server: String, code: String) = post(server, null, "pair", JSONObject()
         .put("code", code).put("kind", "device").put("label", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)).put("app_version", VERSION).put("package", BuildConfig.APPLICATION_ID))
 
-    fun socket(server: String, token: String, l: WebSocketListener, view: Boolean = false): WebSocket = http.newWebSocket(request(server, token, if (view) "ws?view=1" else "ws").build(), l)
+    fun socket(server: String, token: String, l: WebSocketListener, view: Boolean = false): WebSocket = (if (view) http else steady).newWebSocket(request(server, token, if (view) "ws?view=1" else "ws").build(), l)
 }

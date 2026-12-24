@@ -10,7 +10,7 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 
 - **Family icons:** upload a photo, or choose from more than 320 people, animals, food, hobbies and symbols, plus initials. Places have over 100 icons of their own
 - **Friends:** invite someone outside the family and choose, person by person, who they see and who sees them
-- **Places by search:** find an address or a place by name, or tap the map
+- **Places by search:** find an address or a place by name, or tap the map. Places are grouped by category: doctors, stores, schools and more
 - **Works offline:** the app opens with no connection and shows the last known positions, saved days and any map area you've looked at
 - **Live map** with who is where, how long they have been there, speed, battery and accuracy
 - **Last 24 hours** of movement on the map, with a timeline of stops, durations and trips
@@ -90,6 +90,10 @@ docker compose exec pring python -m app.rescue reset-access        # allow http 
 Refused sign-ins are also in `docker compose logs pring` as `Sign-in refused from <address>`, for tools such as fail2ban. Your router should forward only the proxy's port 443, never 8420.
 
 ## Alerts and driving
+
+**Home.** The family has one place with the category Home. Only admins can change it, and it can't be deleted; to move it, give another place that category. Coming home and leaving home is always told within the family, whatever anyone's settings say. After an hour at home the people list just says "Home".
+
+**Together.** When several people arrive or leave together, everyone else gets one alert with all the names, and the people who were along get none about each other. If someone nearby hasn't quite come in yet, the alert waits for them, up to two minutes. Speed and trip alerts work the same way: one per car.
 
 **Arrivals and departures.** Within the family these are on for everyone and every place. Change it under **Settings, Alerts**, or with the bell next to a place. Everyone chooses for themselves. An arrival is announced after about a minute and a departure after about three, so GPS drift doesn't set them off. **Activity** lists what happened.
 
@@ -201,7 +205,13 @@ actions:
 
 Tracking settings are under **Settings, Tracking** in the web UI: update interval, a slower interval while staying put, what counts as a stop, history length (30 days by default), units, and the emergency number. Server settings are in `.env`; each is explained in `.env.example`.
 
-**Battery.** GPS every 15 seconds is hard on a phone's battery. Raising "When staying put, send every" to 60 helps most, because phones sit still most of the day.
+**Battery.** Phones report every 15 seconds, always. To keep that affordable, the app doesn't repeat work that can't change the answer:
+
+- While a phone lies completely still for a minute, on a desk or a nightstand, GPS pauses and the reports carry the best position measured there. The motion sensor starts GPS again within about a second of the phone being moved. GPS also checks by itself every two minutes, and never pauses during a call for help.
+- The connection for pings and alarms is kept alive together with the reports, so the radio isn't woken in between.
+- The home screen widget refreshes while the screen is on, not all night.
+
+A phone in a pocket or a car keeps GPS on the whole time. If a phone still drains too fast, raise "When staying put, send every".
 
 **Renaming.** Set `PRING_NAME`, then rebuild both the server and the APK. Phones and data carry over.
 

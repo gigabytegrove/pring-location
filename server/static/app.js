@@ -1,17 +1,47 @@
-import { face, AVATAR_NAMES, PET_KEYS, PEOPLE_KEYS, TONE_KEYS, TONE_COLOR, PLACE_ICONS, SYMBOLS } from './family.js';
+import { face, AVATAR_NAMES, PET_KEYS, PEOPLE_KEYS, TONE_KEYS, TONE_COLOR, PLACE_ICONS, CATEGORIES, SYMBOLS } from './family.js';
 import { LIB_PEOPLE, LIB_PICTURES, LIB_SYMBOLS, LIB_PLACES } from './library.js';
 const L = window.L;
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app'), dlg = $('#dialog');
 
 /* ---- small helpers ---- */
+/* What an element does lives in a list of its own, so patch() can give an element that stays the newest version. */
+function listen(el, type, fn) {
+  el.does ??= {}; el.wired ??= new Set();
+  if (!el.wired.has(type)) { el.wired.add(type); el.addEventListener(type, e => el.does[type]?.call(el, e)); }
+  el.does[type] = fn;
+}
+/* Brings a box up to date by changing only what differs. Nothing that stays the same is taken out and put back, so the list doesn't
+   jump, buttons keep their hover and focus, and a tap that is under way still lands. */
+function patch(box, ...kids) {
+  const olds = [...box.childNodes], used = new Set();
+  const same = (a, b) => a.nodeName === b.nodeName && a.dataset?.key === b.dataset?.key && a.classList?.[0] === b.classList?.[0];
+  let at = box.firstChild;
+  for (let n of kids.flat()) {
+    if (n == null || n === false || n === '') continue;
+    if (!(n instanceof Node)) n = document.createTextNode(n);
+    let el = olds.find(o => !used.has(o) && same(o, n));
+    if (el) { used.add(el); renew(el, n); } else el = n;
+    if (el === at) at = at.nextSibling; else box.insertBefore(el, at);
+  }
+  for (const o of olds) if (!used.has(o)) o.remove();
+}
+function renew(a, b) {
+  if (a === b) return;
+  if (!(a instanceof Element)) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return; }
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  for (const type in a.does) if (!b.does?.[type]) delete a.does[type];
+  for (const type in b.does) listen(a, type, b.does[type]);
+  patch(a, ...b.childNodes);
+}
 function h(tag, props = {}, ...kids) {
   const [name, ...cls] = tag.split('.');
   const el = document.createElement(name || 'div');
   if (cls.length) el.className = cls.join(' ');
   for (const [k, v] of Object.entries(props)) {
     if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    if (k.startsWith('on')) listen(el, k.slice(2), v);
     else if (k === 'style') for (const [p, x] of Object.entries(v)) el.style.setProperty(p, x);
     else if (k in el && k !== 'list' && k !== 'form') el[k] = v;
     else el.setAttribute(k, v);
@@ -103,6 +133,7 @@ const isStale = p => !p.local && (!p.last_seen || ref() - p.last_seen > S.config
 const about = t => (t.eta_from === 'navigation' ? '' : 'about ') + clock(t.eta);
 const tripText = t => `On the way${t.name ? ` to ${t.name}` : ''}${t.eta ? `, arrives ${about(t)}` : ''}`;
 const offText = p => p.off_until && `Off ${p.off_until === localInput(now()).slice(0, 10) ? 'today' : `until ${new Date(p.off_until + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}`}`;
+const atHome = p => p.spot?.kind === 'place' && S.places.find(x => x.id === p.spot.place_id)?.category === 'home';
 function whereText(p) {
   if (!p.paired && !p.fix) return 'No phone connected';
   if (p.gps === 'no_permission') return "The app isn't allowed to use location";
@@ -110,7 +141,7 @@ function whereText(p) {
   if (!p.fix) return 'Waiting for a first location';
   if (!p.spot) return p.fix.speed > 1 ? `On the move at ${speed(p.fix.speed)}` : 'Away from saved places';
   const t = span((p.local ? now() : ref()) - p.spot.since);
-  if (p.spot?.kind === 'place') return `${p.spot.name} for ${t}`;
+  if (p.spot?.kind === 'place') return atHome(p) && (p.local ? now() : ref()) - p.spot.since >= 36e5 ? p.spot.name : `${p.spot.name} for ${t}`; // hours at home are no news
   if (p.spot?.kind === 'stop') return `Stopped for ${t}`;
   const v = p.fix.speed > 1 && !isStale(p) ? ` at ${speed(p.fix.speed)}` : '';
   return `On the move${v}`;
@@ -128,24 +159,25 @@ function portrait(p) {
   return draw(face(p.avatar), 64, 'face');
 }
 const initials = n => (n || '?').trim().split(/\s+/).map(w => [...w][0]).slice(0, 2).join('').toUpperCase();
-const freshText = p => p.local ? 'Live from this phone' : !p.last_seen ? '' : !S.live && S.asOf ? `As of ${now() - p.last_seen < 72e6 ? clock(p.last_seen) : dayClock(p.last_seen)}` : isStale(p) ? `No signal, last seen ${ago(p.last_seen)}` : `Updated ${ago(p.last_seen)}`;
+const freshText = p => p.local ? 'Live from this phone' : !p.last_seen ? '' : !S.live && S.asOf ? `As of ${now() - p.last_seen < 72e6 ? clock(p.last_seen) : dayClock(p.last_seen)}` : isStale(p) ? `No signal, last seen ${ago(p.last_seen)}` : ref() - p.last_seen < 9e4 ? 'Updated just now' : `Updated ${ago(p.last_seen)}`;
 
 /* ---- live connection ---- */
-let sock, retry = 1000;
+let sock, lost, retry = 1000;
 function connect() {
   if (native) return native.postMessage(JSON.stringify({ watch: true }));
   sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`);
   sock.onmessage = e => { const m = JSON.parse(e.data); receive(m); if (m.type === 'state' || m.type === 'person') sendFaces(); };
   sock.onclose = e => {
-    if (S.live) S.asOf = Date.now();
-    S.live = false; offline();
     if (e.code === 4401) return location.reload();
+    S.redo = true; // something may have been missed
+    if (S.live && !lost) { const at = Date.now(); lost = setTimeout(() => { S.live = false; S.asOf = at; offline(); }, 4000); } // most drops are over in a second
     setTimeout(connect, retry); retry = Math.min(retry * 2, 20000);
   };
 }
 function offline() { drawAlerts(); drawPins(); if (S.view === 'people') drawPanel(); if (S.view === 'person') drawHead(); }
 function receive(m) {
   if (m.type === 'state') {
+    clearTimeout(lost); lost = null;
     const back = !S.live || S.redo; S.redo = false;
     const first = !S.people.length;
     Object.assign(S, { people: m.people, places: m.places, sos: m.sos, config: m.config, role: m.role || 'family', mayAdmin: !!m.may_admin, grown: m.grown !== false, unread: m.unread || 0, live: !m.saved });
@@ -166,7 +198,7 @@ function receive(m) {
     const i = S.people.findIndex(p => p.id === m.person.id);
     if (i < 0) S.people.push(m.person); else S.people[i] = m.person;
     drawPins();
-    if (S.view === 'people' && !document.activeElement?.closest('.member')?.matches(':active')) drawPanel();
+    if (S.view === 'people') drawPanel();
     if (S.sel === m.person.id && S.view === 'person') { drawHead(); follow(m.person); }
     const box = $('.devicebox'); if (dlg.open && box?.uid === m.person.id) box.refresh();
   } else if (m.type === 'ping_update') {
@@ -325,9 +357,12 @@ function makeSheet(grab, panel) {
 }
 function drawPanel() {
   const box = $('.scroll'), top = box.scrollTop, had = document.activeElement?.dataset?.key;
-  if (S.view === 'people') box.replaceChildren(...peopleView());
+  const shown = `${S.view}/${S.view === 'person' ? S.sel : ''}`, still = box.shown === shown; box.shown = shown; // only refreshing what is on screen?
+  const fill = kids => still ? patch(box, ...kids) : box.replaceChildren(...kids.flat().filter(x => x != null && x !== false));
+  if (S.view === 'people') fill(peopleView());
+  else if (S.view === 'person' && still) { drawHead(); drawLog(); }
   else if (S.view === 'person') { const dock = $('.dockslot .ribbon'); const drive = $('.drive', box); box.replaceChildren(h('.head'), h('.dockslot', {}, dock), h('.hist'), drive?.dataset.who == S.sel ? drive : driveBox()); drawHead(); drawLog(); }
-  else if (S.view === 'places') { if (!draft) box.replaceChildren(...placesView()); }
+  else if (S.view === 'places') { if (!draft) fill(placesView()); }
   else if (S.view === 'activity') activityView(box);
   else if (S.view === 'messages') messagesView(box);
   else settingsView(box);
@@ -366,9 +401,9 @@ function peopleView() {
         h('span.who', {}, h('strong', {}, h('span.name', {}, p.name), p.id === S.me.id ? h('span.badge', {}, 'You') : p.role === 'friend' && S.role !== 'friend' && h('span.badge', {}, 'Friend'), battery(p)), h('span.where' + (p.trip ? '.trip' : ''), {}, icon(p.trip ? 'go' : whereIcon(p)), h('span', {}, p.trip ? `${p.trip.name ? `To ${p.trip.name}` : 'On the way'}${p.trip.eta ? `, ${about(p.trip)}` : ''}` : whereText(p))), h('span.fresh', {}, [offText(p), freshText(p)].filter(Boolean).join('. '))));
       open.dataset.key = 'p' + p.id;
       const day = h('button.past', { onclick: () => go('person', p.id) }, icon('clock'), 'Past day'); day.dataset.key = 'day' + p.id;
-      return h('.member', { style: { '--c': p.color } }, open, h('.actions', {},
+      return keyed(h('.member', { style: { '--c': p.color } }, open, h('.actions', {},
         p.id === S.me.id ? h('button.mine', { onclick: lookForm }, icon('smile'), 'My icon') : p.paired && pingButton(p),
-        !p.paired && canConnect(p) && h('button.ping', { onclick: run(() => connectPhone(p)), title: `Connect ${p.name}'s phone` }, icon('phone'), 'Connect'), day));
+        !p.paired && canConnect(p) && h('button.ping', { onclick: run(() => connectPhone(p)), title: `Connect ${p.name}'s phone` }, icon('phone'), 'Connect'), day)), 'm' + p.id);
     }), alone && h('.member.invite', {}, h('strong', {}, 'Add your family'), h('p', {}, 'Pings, live places and calls for help start working once someone else has the app.'),
       S.me.admin ? h('button.ping', { onclick: run(async () => personForm(null, await api('people'))) }, icon('plus'), 'Add a person') : h('p.soft', {}, 'An admin can add people from a browser.'))),
   ];
@@ -540,7 +575,7 @@ function drawHead() {
   const had = document.activeElement?.closest('.head') && document.activeElement.dataset.key;
   const key = (el, k) => { el.dataset.key = k; return el; };
   const stay = p.spot && p.spot.kind !== 'moving', place = p.gps === 'off' || p.gps === 'no_permission' || !p.fix ? whereText(p) : stay ? p.spot.name || 'Stopped' : 'On the move';
-  box.replaceChildren(
+  patch(box,
     h('.ident', {}, key(h('button.round', { onclick: () => go('people'), 'aria-label': 'Back to everyone' }, icon('back')), 'back'), avatar(p, '.big'),
       h('.grow', {}, h('h1', {}, p.name), h('span.fresh', {}, freshText(p) || 'No phone connected'))),
     h('.actions', {},
@@ -608,7 +643,7 @@ function drawLog() {
   const p = who(S.sel), segs = [...S.hist.segments].reverse();
   const day = win ? new Date(win[0]).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) : 'Last 24 hours';
   const miles = segs.reduce((n, s) => n + (s.distance_m || 0), 0), stops = segs.filter(s => s.kind === 'stay').length;
-  box.replaceChildren(h('.day', {}, h('h2', {}, day), segs.length > 0 && h('span.soft', {}, `${stops} ${stops === 1 ? 'stop' : 'stops'}, ${far(miles)}`)), segs.length ? h('ol.log', { style: { '--c': p.color } }, segs.map(s => {
+  patch(box, h('.day', {}, h('h2', {}, day), segs.length > 0 && h('span.soft', {}, `${stops} ${stops === 1 ? 'stop' : 'stops'}, ${far(miles)}`)), segs.length ? h('ol.log', { style: { '--c': p.color } }, segs.map(s => {
     const li = h('li.' + s.kind, {}, h('button', { onclick: () => scrubTo(Math.max(s.start, S.hist.start)) }, h('time', {}, clock(s.start)), h('i', {}, s.kind === 'stay' && s.name && placeIcon(S.places.find(x => x.id === s.place_id)?.icon)), h('span', {}, h('strong', {}, segTitle(s)), h('span.soft', {}, segDetail(s)))));
     if (s.kind === 'stay' && !s.name && !s.address && S.config.place_search !== false && S.live) li.append(h('button.findaddr', { onclick: run(() => findAddress(s)) }, 'Find address'));
     li.seg = s; return li;
@@ -649,9 +684,19 @@ async function activityView(box) {
   if (!S.feed) { box.replaceChildren(h('h1.pagetitle', {}, 'Activity'), h('p.soft', {}, 'Loading…')); try { S.feed = await api('activity'); } catch (e) { return box.replaceChildren(h('h1.pagetitle', {}, 'Activity'), h('p.soft', {}, e.message)); } S.more = S.feed.length >= 60; }
   if (S.view === 'activity') drawFeed();
 }
+/* People who came or went together are one line, as on the phones. */
+function together(feed) {
+  const out = [];
+  for (const e of feed) {
+    const g = ['arrive', 'leave'].includes(e.kind) && out.find(x => x.kind === e.kind && x.place === e.place && Math.abs(x.ts - e.ts) <= 3e5 && !x.all.includes(e.name));
+    if (g) g.all.unshift(e.name); else out.push({ ...e, all: [e.name] });
+  }
+  for (const x of out) x.name = x.all.length > 1 ? `${x.all.slice(0, -1).join(', ')} and ${x.all.at(-1)}` : x.name;
+  return out;
+}
 function drawFeed() {
   const box = $('.scroll'), out = []; let day = '';
-  for (const e of S.feed) {
+  for (const e of together(S.feed)) {
     const d = new Date(e.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }), known = EVENTS[e.kind], p = who(e.user_id);
     if (!known) continue;
     if (d !== day) { day = d; out.push(h('h2.dayhead', {}, new Date(now()).toDateString() === new Date(e.ts).toDateString() ? 'Today' : d)); }
@@ -663,11 +708,12 @@ function drawFeed() {
   box.scrollTop = top;
 }
 async function placeAlerts(place) {
+  const fixed = p => S.role !== 'friend' && p.role !== 'friend' && S.places.find(x => x.id === place.id)?.category === 'home';
   const mine = await api('alerts'), others = S.people.filter(p => p.id !== S.me.id), has = (p, k) => !!mine.watches.find(w => w.place_id === place.id && w.target === p.id)?.[k], err = h('p.err');
-  open(h('.pair', {}, h('h1', {}, `Alerts for ${place.name}`), h('p.soft', {}, 'Get a notification on your phone. Everyone chooses their own.'), h('form', { onsubmit: async e => {
+  open(h('.pair', {}, h('h1', {}, `Alerts for ${place.name}`), h('p.soft', {}, others.some(fixed) ? 'Coming and going at Home is always told within the family.' : 'Get a notification on your phone. Everyone chooses their own.'), h('form', { onsubmit: async e => {
     e.preventDefault(); const f = e.target;
     try { await api(`places/${place.id}/alerts`, 'PUT', others.map(p => ({ target: p.id, arrive: f[`a${p.id}`].checked, leave: f[`l${p.id}`].checked }))); dlg.close(); toast('Alerts saved'); if (S.view === 'settings') drawPanel(); } catch (x) { err.textContent = x.message; }
-  } }, others.length ? h('.watch', {}, h('span'), h('b', {}, 'Arrives'), h('b', {}, 'Leaves'), ...others.flatMap(p => [h('span.row', {}, h('.dot.tiny', { style: { '--c': p.color } }, portrait(p)), p.name), ...[['a', 'arrive', 'arrives'], ['l', 'leave', 'leaves']].map(([n, k, t]) => h('input', { type: 'checkbox', name: n + p.id, checked: has(p, k), 'aria-label': `When ${p.name} ${t}` }))])) : h('p', {}, 'Add family first.'),
+  } }, others.length ? h('.watch', {}, h('span'), h('b', {}, 'Arrives'), h('b', {}, 'Leaves'), ...others.flatMap(p => [h('span.row', {}, h('.dot.tiny', { style: { '--c': p.color } }, portrait(p)), p.name), ...[['a', 'arrive', 'arrives'], ['l', 'leave', 'leaves']].map(([n, k, t]) => h('input', { type: 'checkbox', name: n + p.id, checked: has(p, k), disabled: fixed(p), 'aria-label': `When ${p.name} ${t}` }))])) : h('p', {}, 'Add family first.'),
     err, h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), others.length > 0 && h('button.primary', { type: 'submit' }, 'Save')))));
 }
 function routineForm(r) {
@@ -744,12 +790,18 @@ function describe(w) {
 }
 
 /* ---- places ---- */
+const inCategory = k => S.places.filter(p => (CATEGORIES[p.category] ? p.category : 'other') === k);
+let onlyCategory = '';
 function placesView() {
+  const used = Object.keys(CATEGORIES).filter(k => inCategory(k).length), shown = used.includes(onlyCategory) ? [onlyCategory] : used;
+  const row = p => keyed(h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)),
+    h('button.who', { onclick: () => look([p.lat, p.lon], 16), title: 'Show on the map' }, h('strong', {}, p.name), h('span.fresh', {}, `Within ${far(p.radius)}${p.friends && S.role !== 'friend' ? ', friends see the name' : ''}`), hereText(p)),
+    h('.row.tight', {}, h('button.round', { onclick: run(() => placeAlerts(p)), 'aria-label': `Alerts for ${p.name}` }, icon('bell')), S.role !== 'friend' && (S.me.admin || (p.owner === S.me.id && (p.category !== 'home' || S.mayAdmin))) && h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit')))), 'place' + p.id);
   return [h('.title', {}, h('h1', {}, 'Places'), S.role !== 'friend' && h('button.primary', { onclick: () => { const c = visibleCenter(); startDraft({ name: '', lat: c.lat, lon: c.lng, radius: 100 }); } }, icon('plus'), 'Add a place')),
-    S.places.length ? h('.people', {}, S.places.map(p => h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)),
-      h('button.who', { onclick: () => look([p.lat, p.lon], 16), title: 'Show on the map' }, h('strong', {}, p.name), h('span.fresh', {}, `Within ${far(p.radius)}${p.friends && S.role !== 'friend' ? ', friends see the name' : ''}`), hereText(p)),
-      h('.row.tight', {}, h('button.round', { onclick: run(() => placeAlerts(p)), 'aria-label': `Alerts for ${p.name}` }, icon('bell')), S.role !== 'friend' && (S.me.admin || p.owner === S.me.id) && h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit'))))))
-      : h('.empty', {}, placeIcon('home'), h('h2', {}, 'No places yet'), h('p.soft', {}, S.role === 'friend' ? 'Places the family shares with friends show up here.' : 'Add Home, School or Work so stops show by name, here and in Home Assistant.'))];
+    S.places.length > 0 && S.role !== 'friend' && !inCategory('home').length && h('.warn', {}, S.me.admin ? 'Which place is your family’s home? Edit it and choose the category Home.' : 'An admin still has to choose which place is Home.'),
+    used.length > 1 && keyed(h('label.pick', {}, h('span', {}, 'Show'), h('select', { onchange: e => { onlyCategory = e.target.value; drawPanel(); } }, h('option', { value: '' }, 'All categories'), used.map(k => h('option', { value: k, selected: k === onlyCategory }, `${CATEGORIES[k][0]} (${inCategory(k).length})`)))), 'pickcat'),
+    ...shown.map(k => keyed(h('section.placegroup', {}, h('h2', {}, CATEGORIES[k][0]), h('.people', {}, inCategory(k).map(row))), 'cat-' + k)),
+    !S.places.length && h('.empty', {}, placeIcon('home'), h('h2', {}, 'No places yet'), h('p.soft', {}, S.role === 'friend' ? 'Places the family shares with friends show up here.' : 'Start with Home. Then add School, Work, doctors and stores, so stops show by name.'))];
 }
 function hereText(p) { const n = S.people.filter(x => x.spot?.place_id === p.id).map(x => x.name); return n.length ? h('span.where', {}, `${n.join(', ')} here now`) : null; }
 function startDraft(p) {
@@ -764,10 +816,16 @@ function startDraft(p) {
   const icons = h('label', {}, 'Icon', h('input', { type: 'search', placeholder: 'Find an icon, such as pool or airport', onkeydown: e => { if (e.key === 'Enter') e.preventDefault(); }, oninput: e => { findIcon = e.target.value.toLowerCase().trim(); showIcons(); } }));
   const PLACE_WORDS = { airplane: 'airport', 'swimming-pool': 'pool', 'gas-pump': 'fuel station', barbell: 'gym fitness', stethoscope: 'doctor', tooth: 'dentist', 'paw-print': 'vet pet', scissors: 'hair salon barber', 'baby-carriage': 'daycare', books: 'library', 'film-slate': 'cinema theater movies', bank: 'museum courthouse', gavel: 'court lawyer', pill: 'pharmacy', campfire: 'camping', waves: 'beach lake', 'mask-happy': 'theater', bed: 'hotel sleepover', wrench: 'garage mechanic', mailbox: 'post office', tent: 'camping' };
   const showIcons = () => { const top = iconGrid.scrollTop; iconGrid.replaceChildren(...Object.entries(EVERY_PLACE).filter(([k, t]) => `${t} ${PLACE_WORDS[k] || ''}`.toLowerCase().includes(findIcon)).map(([k, name]) => {
-    const b = h('button', { type: 'button', title: name, 'aria-label': name, onclick: () => { draft.icon = k; showIcons(); iconGrid.querySelector(`[data-k="${k}"]`)?.focus({ preventScroll: true }); } }, placeIcon(k)); b.dataset.k = k; b.setAttribute('aria-pressed', draft.icon === k); return b;
+    const b = h('button', { type: 'button', title: name, 'aria-label': name, onclick: () => { draft.icon = k; ownIcon = true; showIcons(); iconGrid.querySelector(`[data-k="${k}"]`)?.focus({ preventScroll: true }); } }, placeIcon(k)); b.dataset.k = k; b.setAttribute('aria-pressed', draft.icon === k); return b;
   })); iconGrid.scrollTop = top; };
-  showIcons();
-  const nameBox = h('input', { name: 'name', required: true, maxLength: 40, value: p.name, autocomplete: 'off', placeholder: 'Home, School, Work' }); let sizeBox, named = p.name;
+  /* The icon follows the category until someone picks one. The family's one Home stays Home. */
+  const isHome = p.id && p.category === 'home', other = inCategory('home').find(x => x.id !== p.id); let ownIcon = !!p.id;
+  draft.category = p.category || (S.me.admin && !other ? 'home' : 'other');
+  const catBox = h('select', { name: 'category', disabled: isHome, onchange: e => { draft.category = e.target.value; if (!ownIcon) draft.icon = CATEGORIES[draft.category][1]; showIcons(); note(); } }, Object.entries(CATEGORIES).filter(([k]) => k !== 'home' || S.me.admin || isHome).map(([k, [name]]) => h('option', { value: k, selected: k === draft.category }, name)));
+  const catNote = h('small', {}), note = () => { catNote.textContent = isHome ? 'Your family’s home. To move this to another place, edit that place and choose Home there.' : draft.category === 'home' ? `The family always hears when someone comes home or leaves.${other ? ` ${other.name} stops being Home.` : ''}` : ''; };
+  if (!draft.icon) draft.icon = CATEGORIES[draft.category][1];
+  showIcons(); note();
+  const nameBox = h('input', { name: 'name', required: true, maxLength: 40, value: p.name, autocomplete: 'off', placeholder: 'Home, School, Dr. Patel' }); let sizeBox, named = p.name;
   /* Runs only when asked: the public search service does not allow searching on every keystroke. */
   function finder() {
     if (S.config.place_search === false) return '';
@@ -775,7 +833,8 @@ function startDraft(p) {
     const use = r => {
       draft.at = L.latLng(r.lat, r.lon); draft.radius = r.radius; sizeBox.value = r.radius; size.textContent = far(r.radius);
       if (!nameBox.value || nameBox.value === named) nameBox.value = named = r.name;
-      if (r.icon) { draft.icon = r.icon; showIcons(); }
+      if (r.category && !isHome && !(draft.category === 'home' && r.category === 'family')) { draft.category = catBox.value = r.category; note(); }
+      if (!isHome) { draft.icon = draft.category === 'home' ? 'home' : r.icon || CATEGORIES[draft.category][1]; ownIcon = false; showIcons(); }
       list.replaceChildren(h('p.picked', {}, icon('check'), h('span', {}, r.detail))); look(draft.at, 17); drawDraft();
     };
     return h('form.finder', { onsubmit: async e => {
@@ -789,18 +848,19 @@ function startDraft(p) {
       } catch (x) { list.replaceChildren(h('p.err', {}, x.message)); }
     } }, h('label', {}, 'Find an address or place', h('.searchbox', {}, h('input', { name: 'q', type: 'search', autocomplete: 'off', enterKeyHint: 'search', maxLength: 200, placeholder: '12 Elm St, Springfield' }), h('button.primary', { type: 'submit', 'aria-label': 'Search' }, icon('search')))), list);
   }
+  $('.scroll').shown = null;
   $('.scroll').replaceChildren(h('h1', {}, p.id ? `Edit ${p.name}` : 'Add a place'), finder(), h('p.soft', {}, S.config.place_search === false ? 'Tap the map to move the circle.' : 'Or tap the map to move the circle.'),
     h('form.sheetform', { onsubmit: async e => {
       e.preventDefault();
       try {
-        const made = await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null, friends: e.target.friends.checked });
-        const name = e.target.name.value.trim(); done(); toast('Place saved'); if (!p.id && S.people.length > 1) await placeAlerts({ id: made.id, name });
+        const made = await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null, category: draft.category, friends: e.target.friends.checked });
+        const name = e.target.name.value.trim(), draftedAlerts = draft.category !== 'home'; done(); toast('Place saved'); if (!p.id && draftedAlerts && S.people.length > 1) await placeAlerts({ id: made.id, name });
       } catch (x) { err.textContent = x.message; }
-    } }, h('label', {}, 'Name', nameBox),
+    } }, h('label', {}, 'Name', nameBox), h('label', {}, 'Category', catBox, catNote),
       icons, iconGrid, h('label', {}, h('.day', {}, 'Size', size), sizeBox = h('input', { type: 'range', min: 30, max: Math.max(1000, p.radius), step: 10, value: p.radius, oninput: e => { draft.radius = +e.target.value; size.textContent = far(draft.radius); drawDraft(); } })),
       h('label.check', {}, h('input', { type: 'checkbox', name: 'friends', checked: !!p.friends }), h('span', {}, 'Friends can see this place', h('small', {}, 'Otherwise friends only see that someone has stopped, not where that is called.'))), err,
       h('.row', {}, h('button.primary', { type: 'submit' }, 'Save place'), h('button', { type: 'button', onclick: done }, 'Cancel'),
-        p.id && h('button.danger', { type: 'button', onclick: async () => { if (await ask(`Delete ${p.name}?`, 'Past visits will show as unnamed stops.', 'Delete place')) run(async () => { await api('places/' + p.id, 'DELETE'); done(); })(); } }, 'Delete'))));
+        p.id && !isHome && h('button.danger', { type: 'button', onclick: async () => { if (await ask(`Delete ${p.name}?`, 'Past visits will show as unnamed stops.', 'Delete place')) run(async () => { await api('places/' + p.id, 'DELETE'); done(); })(); } }, 'Delete'))));
 }
 let draftCircle;
 function drawDraft() { draftCircle?.remove(); draftCircle = L.circle(draft.at, { radius: draft.radius, color: '#F2A541', weight: 3, interactive: false }).addTo(map); }
@@ -959,7 +1019,7 @@ const SECTIONS = {
     return [S.grown && h('.title', {}, h('h2', {}, "Didn't arrive"), h('button', { onclick: () => routineForm(null) }, icon('plus'), 'Add')),
       S.grown && h('p.soft', {}, 'Be told when someone is not where they should be by a set time, such as school at 8:15.'),
       S.grown && list.length > 0 && h('.people', {}, list.map(r => { const p = who(r.user_id), place = S.places.find(x => x.id === r.place_id); return p && place && h('.person', {}, avatar(p), h('span.who', {}, h('strong', {}, `${p.name} at ${place.name} by ${at(r.by_min)}`), h('span.fresh', {}, [dayText(r.days), offText(p)].filter(Boolean).join('. '))), h('.row', {}, h('button', { onclick: () => offForm(p) }, icon('bed'), offText(p) || 'Off today'), r.mine && h('button.round', { onclick: () => routineForm(r), 'aria-label': `Edit ${p.name} at ${place.name}` }, icon('edit')))); })),
-      h('h2', {}, 'Tell me about'), toggle('Arrivals and departures', 'When family comes and goes at your places. Choose who and where below.', mine.prefs.places, pref('places')), S.grown && toggle("People who didn't arrive", null, mine.prefs.routines, pref('routines')), toggle('Check-ins', 'When someone says they are OK', mine.prefs.checkins, pref('checkins')), toggle('Trips', 'When someone is on the way, and when they get there', mine.prefs.trips, pref('trips')),
+      h('h2', {}, 'Tell me about'), toggle('Arrivals and departures', 'When family comes and goes at your places. Choose who and where below. Home is always on for family.', mine.prefs.places, pref('places')), S.grown && toggle("People who didn't arrive", null, mine.prefs.routines, pref('routines')), toggle('Check-ins', 'When someone says they are OK', mine.prefs.checkins, pref('checkins')), toggle('Trips', 'When someone is on the way, and when they get there', mine.prefs.trips, pref('trips')),
       S.grown && toggle('Speeding', 'Only for people with a speed alert set by an admin, under Family and friends', mine.prefs.speed, pref('speed')), toggle('Low battery', `When a phone drops to ${S.config.low_battery_pct ?? 15}%`, mine.prefs.battery, pref('battery')), toggle('Silent phones', `When a phone hasn't reported for ${span((S.config.quiet_alert_min ?? 60) * 6e4)}, or location is turned off on it`, mine.prefs.quiet, pref('quiet')),
       native && line('Sounds', 'A sound for each kind of alert', h('button', { onclick: run(() => S.phone?.tones ? go('settings', 'sounds') : usesPhone('sounds')) }, 'Choose')),
       h('h2', {}, 'Arrivals and departures'), h('p.soft', {}, 'On for the whole family at every place, unless you change it here.'),
@@ -1142,7 +1202,7 @@ function drawHeader() {
   const st = S.phone, me = who(S.me.id), bad = st ? st.problem : !S.live;
   const text = S.view === 'settings' && S.section ? 'Settings' : { person: who(S.sel)?.name, places: 'Places', messages: 'Messages', activity: 'Activity', settings: 'Settings' }[S.view] || S.config.app_name;
   const sub = st ? st.missing ? 'Finish setting up this phone' : st.text : S.live ? 'Live' : 'Offline';
-  box.replaceChildren(h('img', { src: '/static/icon.svg', alt: '' }), h('button.state' + (bad || st?.missing ? '.bad' : ''), { onclick: () => st?.missing ? run(() => usesPhone('permissions'))() : go('settings', native ? 'phone' : null) }, h('strong', {}, text), h('span', {}, sub)),
+  patch(box, h('img', { src: '/static/icon.svg', alt: '' }), h('button.state' + (bad || st?.missing ? '.bad' : ''), { onclick: () => st?.missing ? run(() => usesPhone('permissions'))() : go('settings', native ? 'phone' : null) }, h('strong', {}, text), h('span', {}, sub)),
     h('button.sosbtn', { onclick: run(callForHelp), 'aria-label': 'Call for help', title: 'Call for help' }, 'SOS'), me && h('button.round.meicon', { onclick: () => go('settings', 'me'), 'aria-label': 'Me' }, avatar(me)));
 }
 function drawAlerts() {
@@ -1156,7 +1216,7 @@ function drawAlerts() {
   if (!S.live && S.people.length) kids.unshift(h('.offline', {}, icon('alert'), native ? `Offline. Showing what this phone saved${S.asOf ? ` ${now() - S.asOf < 72e6 ? `at ${clock(S.asOf)}` : dayClock(S.asOf)}` : ''}.` : 'Not connected to the server. Trying again. Positions may be out of date.'));
   // Apps from before 1.2 show this page straight from the server and can't update themselves yet.
   if (S.me?.kind === 'app' && !native) kids.push(h('.offline', {}, icon('phone'), `One last update by hand: open ${S.config.public_url || location.origin}/download/pring.apk in this phone's browser and install it. After that the app updates itself.`));
-  $('#alerts').replaceChildren(...kids);
+  patch($('#alerts'), ...kids);
   document.querySelectorAll('.sosbtn').forEach(b => b.hidden = !native && S.sos.some(s => s.user_id === S.me.id));
   drawHeader();
   document.title = S.sos.length ? `HELP: ${S.sos.map(s => s.name).join(', ')}` : S.config.app_name || 'Pring';

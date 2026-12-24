@@ -45,6 +45,7 @@ object Engine {
     /** Set by the service while it runs. */
     @Volatile var onConfig: (() -> Unit)? = null
     @Volatile var fixNow: (() -> Unit)? = null
+    @Volatile var uploaded: (() -> Unit)? = null
     /** How many of this app's screens are showing. */
     @Volatile var visible = 0
 
@@ -108,6 +109,7 @@ object Engine {
                 lastUpload = SystemClock.elapsedRealtime(); lastError = null
                 sync(reply)
             } while (queue.size() > 0)
+            uploaded?.invoke(); keepCopy() // everything that needs the radio, while it is on
         } catch (e: HttpError) {
             if (e.code == 401) disconnected() else lastError = e.message
         } catch (e: IOException) {
@@ -122,20 +124,20 @@ object Engine {
         if (store.paired) queue.addDrive(JSONObject().put("ts", System.currentTimeMillis()).put("kind", kind).put("value", value))
     }
 
-    /** Called every interval, so the server hears from us even when GPS has nothing new. */
     private var refreshed = -REFRESH; private var days = -HOUR
     private const val REFRESH = 5 * 60_000L; private const val HOUR = 60 * 60_000L
-    private fun keepCopy() {
+    fun keepCopy() {
         val now = SystemClock.elapsedRealtime()
-        if (lastError != null || now - refreshed < (if (Widget.used(ctx)) 60_000L else REFRESH)) return
+        if (!store.paired || lastError != null || now - refreshed < (if (Widget.used(ctx) && ctx.getSystemService(android.os.PowerManager::class.java).isInteractive) 60_000L else REFRESH)) return
         refreshed = now
         val all = now - days >= HOUR; if (all) days = now
         // On its own thread: a slow download must never hold up a call for help.
         kotlin.concurrent.thread(name = "pring-copy") { try { bridge.refresh(ctx, all); if (all) tiles.trim() } catch (e: Exception) { Log.w(TAG, "Offline copy not refreshed", e) } }
     }
 
+    /** Called every interval, so the server hears from us even when GPS has nothing new. */
     fun heartbeat(interval: Long) = handler.post {
-        if (store.paired) { keepCopy(); Updater.consider() }
+        if (store.paired) Updater.consider()
         pushSos()
         if (SystemClock.elapsedRealtime() - lastUpload > interval * 3 / 2) upload()
     }

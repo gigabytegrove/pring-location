@@ -147,7 +147,7 @@ function receive(m) {
     if (back && !m.saved) tiles?.redraw();
     retry = 1000;
     if (S.sel && !who(S.sel)) go('people');
-    drawPlaces(); drawPins(); drawAlerts();
+    drawPlaces(); drawAlerts();
     if (first) fitAll();
     if (['people', 'places', 'person'].includes(S.view)) drawPanel();
     if (S.view === 'person') loadHistory();
@@ -197,31 +197,51 @@ function makeMap(el) {
   placeLayer = L.layerGroup().addTo(map); trail = L.layerGroup().addTo(map);
   new ResizeObserver(() => map.invalidateSize()).observe(el);
   const names = () => el.classList.toggle('far', map.getZoom() < 13);
+  map.on('zoomstart', () => whoPopup?.remove());
   map.on('zoomend', () => { drawPins(); names(); }); names();
   map.on('click', e => { if (draft) { draft.at = e.latlng; drawDraft(); } });
 }
+/* Every icon sits exactly where its person is. People whose icons would cover each other share one stack. */
+const PIN = 38, STACK_PX = 26, PEEK = 7;
+function stacks() {
+  const out = [], first = p => S.sos.some(s => s.user_id === p.id) ? 0 : S.sel === p.id ? 1 : 2;
+  for (const p of S.people.filter(p => p.fix).sort((a, b) => first(a) - first(b))) {
+    const px = map.latLngToLayerPoint([p.fix.lat, p.fix.lon]), g = out.find(g => g.px.distanceTo(px) < STACK_PX);
+    if (g) g.people.push(p); else out.push({ px, people: [p] });
+  }
+  return out;
+}
+let whoPopup;
+function choose(people) {
+  const at = [people[0].fix.lat, people[0].fix.lon];
+  whoPopup = L.popup({ className: 'whopop', closeButton: false, offset: [0, -14], minWidth: 200, maxWidth: 280, autoPanPaddingTopLeft: clear().paddingTopLeft }).setLatLng(at)
+    .setContent(h('.whos', {}, people.map(p => h('button', { onclick: () => { whoPopup?.remove(); go('person', p.id); } }, avatar(p), h('span', {}, h('strong', {}, p.name), h('small', {}, whereText(p))))))).openOn(map);
+}
 function drawPins() {
   if (!map) return;
-  const seen = new Set(), used = [];
-  for (const p of S.people) {
-    if (!p.fix) continue;
-    seen.add(String(p.id));
-    const help = S.sos.some(s => s.user_id === p.id), ringing = S.pings[p.id] && !S.pings[p.id].answered, stale = isStale(p);
-    const heading = !stale && p.fix.speed > 1 && p.fix.bearing != null;
-    const at = [p.fix.lat, p.fix.lon], px = map.latLngToLayerPoint(at);
-    const crowd = used.filter(q => q.distanceTo(px) < 44).length; used.push(px); // side by side, never hidden
+  const seen = new Set(), groups = stacks();
+  for (const { people } of groups) {
+    const p = people[0], some = f => people.some(f), id = String(p.id);
+    seen.add(id);
+    const help = S.sos.some(s => s.user_id === p.id), ringing = some(q => S.pings[q.id] && !S.pings[q.id].answered);
+    const heading = people.length === 1 && !isStale(p) && p.fix.speed > 1 && p.fix.bearing != null;
+    const at = [p.fix.lat, p.fix.lon], behind = people.slice(1, 3), names = people.map(q => q.name);
     const el = h('.pin' + (help ? '.help' : '') + (help || ringing ? '.rings' : '') + (S.sel === p.id ? '.chosen' : ''), { style: { '--c': p.color } },
-      heading && h('.heading', { style: { rotate: `${Math.round(p.fix.bearing / 5) * 5}deg` } }), avatar(p), h('span.tag', {}, p.name));
-    const mark = L.divIcon({ className: 'pinbox', html: el, iconSize: [58, 58], iconAnchor: [29 - crowd * 66, 29] });
-    const key = el.outerHTML + crowd, old = pins[p.id];
-    if (!old) pins[p.id] = L.marker(at, { icon: mark, title: p.name, alt: p.name, zIndexOffset: 500 }).addTo(map).on('click', () => go('person', p.id));
+      heading && h('.heading', { style: { rotate: `${Math.round(p.fix.bearing / 5) * 5}deg` } }),
+      behind.map((q, i) => h('.under', { style: { translate: `${(i + 1) * PEEK}px ${(i + 1) * -PEEK / 2}px`, zIndex: -1 - i } }, avatar(q))).reverse(),
+      avatar(p), people.length > 1 && h('span.count', {}, people.length), h('span.tag', {}, names.length > 3 ? `${names[0]} and ${names.length - 1} others` : names.join(', ')));
+    const mark = L.divIcon({ className: 'pinbox', html: el, iconSize: [PIN, PIN], iconAnchor: [PIN / 2, PIN / 2] });
+    const key = el.outerHTML, title = names.join(', '); let pin = pins[id];
+    if (!pin) pin = pins[id] = L.marker(at, { icon: mark, title, alt: title, zIndexOffset: 500 }).addTo(map).on('click', () => pin.people.length > 1 ? choose(pin.people) : go('person', p.id));
     else {
-      if (old.key !== key) old.setIcon(mark);
-      if (!old.getLatLng().equals(at)) { const m = old.getElement(); m?.classList.add('glide'); old.setLatLng(at); setTimeout(() => m?.classList.remove('glide'), 900); }
+      if (pin.key !== key) { pin.options.title = pin.options.alt = title; pin.setIcon(mark); }
+      if (!pin.getLatLng().equals(at)) { const m = pin.getElement(); m?.classList.add('glide'); pin.setLatLng(at); setTimeout(() => m?.classList.remove('glide'), 900); }
     }
-    pins[p.id].key = key;
+    pin.key = key; pin.people = people;
   }
   for (const id in pins) if (!seen.has(id)) { pins[id].remove(); delete pins[id]; }
+  // A place with people on it moves up just enough to stay readable.
+  placeLayer.eachLayer(m => m.spot && m.spot.classList.toggle('lift', groups.some(g => g.px.distanceTo(map.latLngToLayerPoint(m.getLatLng())) < 30)));
   halo?.remove(); halo = null;
   const s = S.view === 'person' && who(S.sel);
   if (s?.fix?.acc > 10) halo = L.circle([s.fix.lat, s.fix.lon], { radius: s.fix.acc, color: s.color, weight: 1, fillOpacity: .12, interactive: false }).addTo(map);
@@ -231,8 +251,10 @@ function drawPlaces() {
   placeLayer.clearLayers();
   for (const p of S.places) {
     L.circle([p.lat, p.lon], { radius: p.radius, color: '#1B7F4C', weight: 2, fillColor: '#4CC38A', fillOpacity: .18, interactive: false }).addTo(placeLayer);
-    L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'spotbox', html: h('.spot', {}, h('span', {}, placeIcon(p.icon)), h('b', {}, p.name)), iconSize: [36, 36], iconAnchor: [18, 72] }), interactive: false, keyboard: false }).addTo(placeLayer);
+    const spot = h('.spot', {}, h('span', {}, placeIcon(p.icon)), h('b', {}, p.name));
+    L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'spotbox', html: spot, iconSize: [26, 26], iconAnchor: [13, 13] }), interactive: false, keyboard: false }).addTo(placeLayer).spot = spot;
   }
+  drawPins();
 }
 function fitAll() {
   const pts = S.people.filter(p => p.fix).map(p => [p.fix.lat, p.fix.lon]).concat(S.places.map(p => [p.lat, p.lon]));
@@ -244,6 +266,7 @@ function go(view, id = null) {
   if (view !== 'settings') S.section = null; else if (S.view === 'settings' && !id) S.section = null;
   if (view === 'settings') { S.section = id; id = null; }
   clearTimeout(histTimer); // or it would soon ask for the history of nobody
+  whoPopup?.remove();
   S.view = view; S.sel = id; S.hist = null; S.scrub = null; win = null; stopDraft();
   trail.clearLayers(); ghost?.remove(); ghost = null;
   $('.shell').className = 'shell v-' + view;

@@ -48,6 +48,7 @@ class PringTest {
         web.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 if (!online) return MockResponse().setResponseCode(503)
+                if (request.path!!.startsWith("/download/")) return MockResponse().setBody("new build")
                 val path = request.path!!; val body = request.body.readUtf8().let { if (it.startsWith("{")) JSONObject(it) else JSONObject() }
                 seen += path to body
                 val r = when {
@@ -169,6 +170,26 @@ class PringTest {
         assertArrayEquals(png, t.get(10, 300, 400, false) { fail("already on the phone"); null })
         assertNotNull(t.get(12, 1201, 1602, false) { null })
         assertNull(t.get(12, 5, 5, false) { null })
+    }
+
+    @Test fun updatesWaitForAGoodMoment() {
+        val sum = java.security.MessageDigest.getInstance("SHA-256").digest("new build".toByteArray()).joinToString("") { "%02x".format(it) }
+        val app1 = JSONObject().put("code", 99).put("name", "9").put("size", 9).put("sha256", sum)
+        assertEquals("new build", Updater.fetch(app1)!!.readText())
+        assertNull(Updater.fetch(JSONObject(app1.toString()).put("sha256", "00")))
+        assertNull(Updater.fetch(JSONObject(app1.toString()).put("size", 4)))
+
+        shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
+        Engine.visible = 0 // other tests leave their screens open
+        val now = System.currentTimeMillis() + 1000
+        Updater.offered(JSONObject(app1.toString()).put("code", BuildConfig.VERSION_CODE)); assertFalse(Updater.ready(now, false))
+        Updater.offered(app1); assertTrue(Updater.ready(now, false))
+        assertFalse("mobile data waits a day", Updater.ready(now, true)); assertTrue(Updater.ready(now + 25 * 3_600_000, true))
+        Engine.visible++; assertFalse(Updater.ready(now, false)); Engine.visible--
+        Engine.store.sosId = "x"; assertFalse(Updater.ready(now, false)); Engine.store.sosId = null
+        Engine.store.updateTried = now; Engine.store.updateTries = 1; assertFalse(Updater.ready(now + 60_000, false)); assertTrue(Updater.ready(now + 3_700_000, false))
+        Engine.store.config = config().put("auto_update", false); assertFalse(Updater.ready(now + 3_700_000, false))
+        Updater.offered(null)
     }
 
     @Test fun helpNeedsALongHold() {

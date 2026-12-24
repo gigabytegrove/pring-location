@@ -81,6 +81,7 @@ class TrackerService : Service() {
         if (!up) return
         val want = pace.interval(Engine.store, SystemClock.elapsedRealtime())
         if (want != interval) { interval = want; locator.start(want) }
+        if (connected != null && connected != Engine.store.server) connect() // the server moved to a new address
     }
 
     private val tick = object : Runnable {
@@ -95,6 +96,7 @@ class TrackerService : Service() {
     // ---- live connection, for instant pings and alarms
 
     private var socket: WebSocket? = null
+    private var connected: String? = null
     private var backoff = 1000L
     private val reconnect = Runnable { connect() }
 
@@ -102,7 +104,7 @@ class TrackerService : Service() {
         main.removeCallbacks(reconnect)
         val server = Engine.store.server ?: return; val token = Engine.store.token ?: return
         if (!up) return
-        socket?.cancel()
+        socket?.cancel(); connected = server
         socket = Net.socket(server, token, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { main.post { if (webSocket === socket) backoff = 1000 } }
             override fun onMessage(webSocket: WebSocket, text: String) { Engine.onMessage(text) }
@@ -170,5 +172,5 @@ class Watchdog : JobService() {
 }
 
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) = TrackerService.start(c)
+    override fun onReceive(c: Context, i: Intent) { Notify.updated(); TrackerService.start(c) }
 }

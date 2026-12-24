@@ -1,5 +1,6 @@
 #!/bin/sh
-# Usage: build-apk.sh          build the signed APK into /apk
+# Usage: build-apk.sh          build the signed APK into /apk, if anything changed
+#        build-apk.sh force    build it even if nothing changed
 #        build-apk.sh test     run the app's tests and lint
 set -eu
 cd "$(dirname "$0")"
@@ -14,7 +15,20 @@ if [ ! -f /signing/signing.properties ]; then
     -storepass "$PASS" -keypass "$PASS" -dname "CN=Pring" 2>/dev/null
   echo "password=$PASS" > /signing/signing.properties
 fi
-./gradlew --no-daemon -Ppring.appName="${PRING_NAME:-Pring}" assembleRelease
-cp app/build/outputs/apk/release/app-release.apk /apk/pring.apk.new
-chmod 644 /apk/pring.apk.new && mv /apk/pring.apk.new /apk/pring.apk
-echo "Built apk/pring.apk. Phones can download it from your Pring server now."
+old() { sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\).*/\1/p" /apk/pring.json 2>/dev/null | head -1; }
+SOURCE=$( { echo "${PRING_NAME:-Pring}"; find . ../server/static -type f ! -path '*/build/*' ! -path '*/.gradle/*' ! -path '*/.kotlin/*' | LC_ALL=C sort | xargs sha256sum; } | sha256sum | cut -c1-64)
+if [ "${1:-}" != force ] && [ -f /apk/pring.apk ] && [ "$(old source)" = "$SOURCE" ]; then
+  echo "The app is already up to date: $(old name) ($(old code))."; exit 0
+fi
+
+CODE=$(( $(date +%s) / 60 ))
+LAST=$(old code); if [ "${LAST:-0}" -ge "$CODE" ]; then CODE=$((LAST + 1)); fi
+./gradlew --no-daemon -Ppring.appName="${PRING_NAME:-Pring}" -Ppring.versionCode="$CODE" assembleRelease
+OUT=app/build/outputs/apk/release
+NAME=$(sed -n 's/.*"versionName": *"\([^"]*\)".*/\1/p' $OUT/output-metadata.json | head -1)
+cp $OUT/app-release.apk /apk/pring.apk.new
+printf '{"code": %s, "name": "%s", "sha256": "%s", "size": %s, "source": "%s"}\n' "$CODE" "$NAME" \
+  "$(sha256sum /apk/pring.apk.new | cut -c1-64)" "$(wc -c < /apk/pring.apk.new | tr -d ' ')" "$SOURCE" > /apk/pring.json.new
+chmod 644 /apk/pring.apk.new /apk/pring.json.new
+mv /apk/pring.apk.new /apk/pring.apk && mv /apk/pring.json.new /apk/pring.json
+echo "Built $NAME ($CODE). Phones pick it up from your Pring server by themselves."

@@ -19,7 +19,7 @@
     <string name="im_ok">I\'m OK</string>
     <string name="call_for_help">Call for help</string>
     <string name="help_active_short">Help is called</string>
-    <string name="progress">%1$d of 5 allowed. Allow the rest so your family can always find you.</string>
+    <string name="progress">%1$d of 6 allowed. Allow the rest so your family can always find you.</string>
     <string name="all_allowed">All set. Everything the app needs is allowed.</string>
     <string name="help_title">Call for help?</string>
     <string name="help_message">This sounds an alarm on everyone\'s phone and shows them where you are. It does not contact emergency services.</string>
@@ -53,6 +53,13 @@
     <string name="p_battery_why">So Android doesn\'t stop updates to save battery</string>
     <string name="p_screen">Full-screen alarm</string>
     <string name="p_screen_why">So a call for help shows on a locked phone</string>
+    <string name="p_update">Update by itself</string>
+    <string name="p_update_why">Installs new versions of this app from your own server</string>
+    <string name="version">App version %1$s</string>
+    <string name="version_waiting">App version %1$s. An update installs after you close the app.</string>
+    <string name="update_ready">An update is ready</string>
+    <string name="update_tap">Tap to install it</string>
+    <string name="update_key">An app update was signed with a different key, so Android refused it. Restore the server\'s signing folder and build again, or uninstall this app and install the new one.</string>
     <string name="allow">Allow</string>
     <string name="allow_x">Allow %1$s</string>
     <string name="allowed">Allowed</string>

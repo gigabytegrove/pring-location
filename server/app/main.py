@@ -256,6 +256,7 @@ def active_sos() -> list[dict]:
 
 def public_config(cfg: Config) -> dict:
     return cfg.model_dump() | {"tile_attribution": settings.TILE_ATTRIBUTION, "app_name": settings.APP_NAME,
+                               "public_url": settings.PUBLIC_URL or None,
                                "place_search": settings.GEOCODER_URL.lower() != "off"}
 
 
@@ -266,9 +267,19 @@ def full_state() -> dict:
             "places": [vars(p) for p in places()], "sos": active_sos()}
 
 
+def apk_info() -> dict | None:
+    """What the app builder wrote next to the APK. Phones compare it with the version they run."""
+    try:
+        d = json.loads(settings.APK_PATH.with_suffix(".json").read_text())
+        # Mid-build the two files can disagree for a moment; offer nothing until they match.
+        return {k: d[k] for k in ("code", "name", "sha256", "size")} if settings.APK_PATH.stat().st_size == d["size"] else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def phone_sync(uid: int) -> dict:
     """Everything a phone must know. Sent on every upload too, so a dropped socket loses nothing."""
-    return {"config": public_config(db.config()), "sos": active_sos(),
+    return {"config": public_config(db.config()), "sos": active_sos(), "app": apk_info(),
             "pings": db.all("SELECT id,from_name,created FROM pings WHERE to_user=? AND delivered IS NULL AND created>?",
                             uid, now_ms() - PING_TTL_MS)}
 
@@ -709,7 +720,7 @@ def server_status(who: Who = Depends(admin)):
     r = db.one("SELECT COUNT(*) n, MIN(ts) oldest FROM points")
     return {"version": VERSION, "positions": r["n"], "oldest": r["oldest"], "database_bytes": size(settings.DATA_DIR, "pring.db*"),
             "map_bytes": size(settings.DATA_DIR / "tiles", "*/*/*"), "apk_built": int(apk.stat().st_mtime * 1000) if apk.is_file() else None,
-            "public_url": settings.PUBLIC_URL or None}
+            "public_url": settings.PUBLIC_URL or None, "app": apk_info()}
 
 
 @app.get("/api/ha/connections")

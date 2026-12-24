@@ -17,5 +17,6 @@ object Access {
     fun notifications(c: Context) = NotificationManagerCompat.from(c).areNotificationsEnabled()
     fun battery(c: Context) = c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName)
     fun fullScreen(c: Context) = Build.VERSION.SDK_INT < 34 || c.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()
-    fun all(c: Context) = fineLocation(c) && background(c) && notifications(c) && battery(c) && fullScreen(c)
+    fun install(c: Context) = c.packageManager.canRequestPackageInstalls()
+    fun all(c: Context) = fineLocation(c) && background(c) && notifications(c) && battery(c) && fullScreen(c) && install(c)
 }

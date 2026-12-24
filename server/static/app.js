@@ -60,7 +60,7 @@ const ICONS = {
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', move: '<path d="M6 17l5-5-5-5M13 17l5-5-5-5"/>',
   fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>', phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/>',
   map: '<path d="M9 4L3 6.5V20l6-2.5 6 2.5 6-2.5V4l-6 2.5zM9 4v13.5M15 6.5V20"/>', list: '<path d="M12 4a8.5 8.5 0 1 1-8 5.5M4 4v5.5h5.5M12 8v4.5l3 2"/>', car: '<path d="M4 16v-4l2-5.5h12L20 12v4zM4 12h16M7 16v2.5M17 16v2.5"/>', shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9.5C7.5 20 4 17 4 12V6z"/>', server: '<rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5v.1M8 16.5v.1"/>', disk: '<path d="M12 3v10M8 9.5l4 4 4-4M4 16v4h16v-4"/>', lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>', next: '<path d="M9 6l6 6-6 6"/>', camera: '<path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.5"/>', search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>', alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2v.1"/>', exit: '<path d="M13 4h6v16h-6M10 8l-4 4 4 4M6 12h9"/>', save: '<path d="M6 4h12v16l-6-4-6 4z"/>',
-  home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14c1.5 2.5 5.5 2.5 7 0M9 9.5v.1M15 9.5v.1"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', help: '<path d="M12 3l10 17.5H2z"/><path d="M12 10v4.5M12 17.5v.1"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>', stop: '<circle cx="12" cy="12" r="3.5"/><circle cx="12" cy="12" r="8.5"/>',
+  home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14c1.5 2.5 5.5 2.5 7 0M9 9.5v.1M15 9.5v.1"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', help: '<path d="M12 3l10 17.5H2z"/><path d="M12 10v4.5M12 17.5v.1"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>', target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>', belloff: '<path d="M6 9a6 6 0 0 1 9.5-4.9M18 10c.2 4 2 5.300 2 6H9M10 20a2 2 0 0 0 4 0M4 16c0-1 2-2 2-7M4 3l16 18"/>', stop: '<circle cx="12" cy="12" r="3.5"/><circle cx="12" cy="12" r="8.5"/>',
 };
 function icon(name) { const t = document.createElement('template'); t.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`; return t.content.firstChild; }
 /* These two take only drawings that ship with the app, never text from a person. */
@@ -81,7 +81,7 @@ if (native) native.onmessage = e => {
   else if (m.live) { S.live = true; receive(m.live); if (m.live.type !== 'message') sendFaces(); }
   else if (m.open) { const [v, id] = [].concat(m.open); if (v !== 'person' || who(id)) go(v, id); }
   else if (m.back) goBack();
-  else if (m.status) { S.phone = m.status; drawHeader(); }
+  else if (m.status) { const was = S.phone?.hide_ok; S.phone = m.status; drawHeader(); if (was !== undefined && was !== m.status.hide_ok && S.view === 'settings' && S.section === 'phone') drawPanel(); } // back from Android's settings
   else if (m.local) receive({ type: 'person', person: m.local });
   else if (m.online === false && S.live) { S.live = false; S.asOf = Date.now(); offline(); }
 };
@@ -199,7 +199,7 @@ function receive(m) {
     if (i < 0) S.people.push(m.person); else S.people[i] = m.person;
     drawPins();
     if (S.view === 'people') drawPanel();
-    if (S.sel === m.person.id && S.view === 'person') { drawHead(); follow(m.person); }
+    if (S.sel === m.person.id && S.view === 'person') { drawHead(); follow(m.person); keepInView(m.person); }
     const box = $('.devicebox'); if (dlg.open && box?.uid === m.person.id) box.refresh();
   } else if (m.type === 'ping_update') {
     const p = m.ping;
@@ -240,6 +240,7 @@ function makeMap(el) {
   placeLayer = L.layerGroup().addTo(map); tripLayer = L.layerGroup().addTo(map); trail = L.layerGroup().addTo(map);
   new ResizeObserver(() => map.invalidateSize()).observe(el);
   const names = () => el.classList.toggle('far', map.getZoom() < 13);
+  map.on('dragstart', () => { if (S.follow) setFollow(false); });
   map.on('zoomstart', () => whoPopup?.remove());
   map.on('zoomend', () => { drawPins(); names(); }); names();
   map.on('click', e => { if (draft) { draft.at = e.latlng; drawDraft(); } });
@@ -328,6 +329,7 @@ function go(view, id = null) {
     if (p.fix) look([p.fix.lat, p.fix.lon], Math.max(map.getZoom(), 15));
     loadHistory();
   }
+  setFollow(view === 'person');
 }
 
 /* Android's back button: closes what is open, then returns to the map, then leaves the app. */
@@ -416,6 +418,27 @@ function checkIn() {
     e.preventDefault(); try { await api('checkin', 'POST', { message: e.target.message.value.trim() }); dlg.close(); toast("Your family knows you're OK"); } catch (x) { err.textContent = x.message; }
   } }, h('label', {}, 'Add a note', h('input', { name: 'message', maxLength: 140, autocomplete: 'off', placeholder: 'Optional' })), err, h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, "I'm here and I'm OK")))));
 }
+/* A search box that answers while you type, closest first. It looks around where you are, unless the map shows somewhere far away. */
+function placeSearch(label, placeholder, use, special) {
+  const list = h('.found', { 'aria-live': 'polite' }), me = who(S.me.id); let turn = 0, timer;
+  const elsewhere = () => { const c = visibleCenter(); return map.getZoom() >= 13 && me?.fix && map.distance(c, [me.fix.lat, me.fix.lon]) > 5e4 ? `&lat=${c.lat.toFixed(1)}&lon=${c.lng.toFixed(1)}` : ''; };
+  const pick = r => { turn++; clearTimeout(timer); list.replaceChildren(); use(r, list); };
+  const find = async (q, typing) => {
+    const mine = ++turn; clearTimeout(timer);
+    if (!typing) list.replaceChildren(h('p.soft', {}, 'Searching…'));
+    try {
+      const found = await api(`search?q=${encodeURIComponent(q)}${typing ? '&typing=1' : ''}${elsewhere()}`);
+      if (mine !== turn || (typing && !found.length)) return; // something newer was typed, or there is no better answer yet
+      patch(list, found.length ? found.map(r => keyed(h('button', { type: 'button', onclick: () => pick(r) }, placeIcon(r.icon || CATEGORIES[r.category]?.[1] || 'star'), h('span', {}, h('strong', {}, r.name), h('span.fresh', {}, [r.away_m != null && far(r.away_m), r.detail].filter(Boolean).join(', ')))), `${r.lat},${r.lon}`)) : h('p.soft', {}, 'Nothing found. Try the street address with the town.'));
+    } catch (x) { if (mine === turn) list.replaceChildren(typing ? h('p.soft', {}, 'Press Search to look it up.') : h('p.err', {}, x.message)); }
+  };
+  const box = h('input', { name: 'q', type: 'search', autocomplete: 'off', enterKeyHint: 'search', maxLength: 200, placeholder, oninput: e => {
+    const q = e.target.value.trim(); clearTimeout(timer);
+    if (q.length < 3) { turn++; list.replaceChildren(); } else if (S.config.suggest) timer = setTimeout(() => find(q, true), 300);
+  } });
+  return h('form.finder', { onsubmit: e => { e.preventDefault(); const q = box.value.trim(), done = q && special?.(q); if (done) pick(done); else if (q.length >= 3) find(q); } },
+    h('label', {}, label, h('.searchbox', {}, box, h('button.primary', { type: 'submit', 'aria-label': 'Search' }, icon('search')))), list);
+}
 async function tripForm() {
   const me = who(S.me.id), err = h('p.err');
   if (me.trip) return open(h('.pair', {}, h('h1', {}, 'On my way'), h('p', {}, `${tripText(me.trip)}.`), h('p.soft', {}, me.trip.eta_from === 'navigation' ? `The arrival time comes from ${me.trip.app || 'your navigation app'}.` : 'The arrival time is an estimate from your distance and speed.'),
@@ -427,13 +450,9 @@ async function tripForm() {
         h('.row.wrap', {}, link(`https://www.google.com/maps/dir/?api=1&destination=${at}&dir_action=navigate`, 'Google Maps'), link(`https://waze.com/ul?ll=${at}&navigate=yes`, 'Waze')), h('.row', {}, h('button.primary', { onclick: () => dlg.close() }, 'Done'))));
     } catch (x) { err.textContent = x.message; }
   };
-  const list = h('.found', { 'aria-live': 'polite' }), here = me.spot?.place_id;
+  const here = me.spot?.place_id;
   open(h('.pair', {}, h('h1', {}, 'On my way to'), h('.found.goals', {}, S.places.filter(p => p.id !== here).map(p => h('button', { onclick: () => begin({ place_id: p.id }) }, placeIcon(p.icon), h('strong', {}, p.name)))),
-    S.config.place_search !== false && h('form', { onsubmit: async e => {
-      e.preventDefault(); const q = e.target.q.value.trim(); if (!q) return; list.replaceChildren(h('p.soft', {}, 'Searching…'));
-      try { const near = me.fix ? `&lat=${me.fix.lat.toFixed(1)}&lon=${me.fix.lon.toFixed(1)}` : '', found = await api(`search?q=${encodeURIComponent(q)}${near}`);
-        list.replaceChildren(...found.length ? found.map(r => h('button', { type: 'button', onclick: () => begin({ name: r.name, lat: r.lat, lon: r.lon }) }, placeIcon(r.icon || 'star'), h('span', {}, h('strong', {}, r.name), h('span.fresh', {}, r.detail)))) : [h('p.soft', {}, 'Nothing found. Try the street address with the town.')]); } catch (x) { list.replaceChildren(h('p.err', {}, x.message)); }
-    } }, h('label', {}, 'Somewhere else', h('.searchbox', {}, h('input', { name: 'q', type: 'search', autocomplete: 'off', enterKeyHint: 'search', maxLength: 200, placeholder: 'Address or place' }), h('button', { type: 'submit', 'aria-label': 'Search' }, icon('search'))))), list, err,
+    S.config.place_search !== false && placeSearch('Somewhere else', 'Address or place', r => begin({ name: r.name, lat: r.lat, lon: r.lon })), err,
     h('.row', {}, h('button', { onclick: () => dlg.close() }, 'Cancel'))));
 }
 function ringForm(p) {
@@ -610,6 +629,16 @@ async function loadHistory() {
   } catch (e) { toast(e.message); }
   if (!win && S.sel === id && S.live) histTimer = setTimeout(loadHistory, 60000);
 }
+/* The map stays on the person you opened, until you drag it away. The button brings it back. */
+function setFollow(on) {
+  S.follow = on; const b = $('#follow'), p = S.view === 'person' && who(S.sel); if (!b) return;
+  b.hidden = !p?.fix; b.setAttribute('aria-pressed', !!on); b.title = p ? on ? `Following ${p.name}` : `Follow ${p.name}` : ''; b.setAttribute('aria-label', b.title);
+}
+function keepInView(p) {
+  if (!S.follow || S.view !== 'person' || p.id !== S.sel || !p.fix || win || S.scrub != null || draft) return;
+  const at = L.latLng(p.fix.lat, p.fix.lon), off = map.latLngToContainerPoint(at).distanceTo(map.latLngToContainerPoint(visibleCenter()));
+  if (off > 12) look(at, map.getZoom()); // at the zoom you chose, and not for every wobble of someone standing still
+}
 function follow(p) {
   if (!S.hist || win || !p.fix) return;
   const last = S.hist.points.at(-1);
@@ -708,12 +737,18 @@ function drawFeed() {
   box.scrollTop = top;
 }
 async function placeAlerts(place) {
+  const known = S.places.find(x => x.id === place.id);
+  if (known && isMarker(known)) {
+    if (!mayEdit(known)) return toast(`${known.name} is just a marker. An admin or the person who added it can turn alerts on.`);
+    if (await ask(`Turn on alerts for ${known.name}?`, 'It is just a marker now: nobody is told when someone comes or goes.', 'Turn on alerts', true)) await setMarker(known, false); else return;
+  }
   const fixed = p => S.role !== 'friend' && p.role !== 'friend' && S.places.find(x => x.id === place.id)?.category === 'home';
   const mine = await api('alerts'), others = S.people.filter(p => p.id !== S.me.id), has = (p, k) => !!mine.watches.find(w => w.place_id === place.id && w.target === p.id)?.[k], err = h('p.err');
   open(h('.pair', {}, h('h1', {}, `Alerts for ${place.name}`), h('p.soft', {}, others.some(fixed) ? 'Coming and going at Home is always told within the family.' : 'Get a notification on your phone. Everyone chooses their own.'), h('form', { onsubmit: async e => {
     e.preventDefault(); const f = e.target;
     try { await api(`places/${place.id}/alerts`, 'PUT', others.map(p => ({ target: p.id, arrive: f[`a${p.id}`].checked, leave: f[`l${p.id}`].checked }))); dlg.close(); toast('Alerts saved'); if (S.view === 'settings') drawPanel(); } catch (x) { err.textContent = x.message; }
   } }, others.length ? h('.watch', {}, h('span'), h('b', {}, 'Arrives'), h('b', {}, 'Leaves'), ...others.flatMap(p => [h('span.row', {}, h('.dot.tiny', { style: { '--c': p.color } }, portrait(p)), p.name), ...[['a', 'arrive', 'arrives'], ['l', 'leave', 'leaves']].map(([n, k, t]) => h('input', { type: 'checkbox', name: n + p.id, checked: has(p, k), disabled: fixed(p), 'aria-label': `When ${p.name} ${t}` }))])) : h('p', {}, 'Add family first.'),
+    known && mayEdit(known) && known.category !== 'home' && h('button', { type: 'button', onclick: run(async () => { await setMarker(known, true); dlg.close(); }) }, icon('belloff'), 'No alerts here, just a marker'),
     err, h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), others.length > 0 && h('button.primary', { type: 'submit' }, 'Save')))));
 }
 function routineForm(r) {
@@ -790,14 +825,25 @@ function describe(w) {
 }
 
 /* ---- places ---- */
+/* A new place starts where you are, unless you have zoomed in somewhere else. The middle of a map that shows everyone is nowhere. */
+function startPoint() {
+  const c = visibleCenter(), at = who(S.me.id)?.fix || inCategory('home')[0];
+  return at && map.getZoom() < 13 ? { lat: at.lat, lon: at.lon } : { lat: c.lat, lon: c.lng };
+}
+const mayEdit = p => S.role !== 'friend' && (S.me.admin || (p.owner === S.me.id && (p.category !== 'home' || S.mayAdmin)));
+const isMarker = p => p.alerts === 0;
+async function setMarker(p, marker) {
+  await api('places/' + p.id, 'PUT', { name: p.name, lat: p.lat, lon: p.lon, radius: p.radius, icon: p.icon, category: p.category, friends: !!p.friends, alerts: !marker });
+  p.alerts = marker ? 0 : 1; toast(marker ? `${p.name} is just a marker now` : `Alerts for ${p.name} are on`); drawPanel();
+}
 const inCategory = k => S.places.filter(p => (CATEGORIES[p.category] ? p.category : 'other') === k);
 let onlyCategory = '';
 function placesView() {
   const used = Object.keys(CATEGORIES).filter(k => inCategory(k).length), shown = used.includes(onlyCategory) ? [onlyCategory] : used;
   const row = p => keyed(h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)),
-    h('button.who', { onclick: () => look([p.lat, p.lon], 16), title: 'Show on the map' }, h('strong', {}, p.name), h('span.fresh', {}, `Within ${far(p.radius)}${p.friends && S.role !== 'friend' ? ', friends see the name' : ''}`), hereText(p)),
-    h('.row.tight', {}, h('button.round', { onclick: run(() => placeAlerts(p)), 'aria-label': `Alerts for ${p.name}` }, icon('bell')), S.role !== 'friend' && (S.me.admin || (p.owner === S.me.id && (p.category !== 'home' || S.mayAdmin))) && h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit')))), 'place' + p.id);
-  return [h('.title', {}, h('h1', {}, 'Places'), S.role !== 'friend' && h('button.primary', { onclick: () => { const c = visibleCenter(); startDraft({ name: '', lat: c.lat, lon: c.lng, radius: 100 }); } }, icon('plus'), 'Add a place')),
+    h('button.who', { onclick: () => look([p.lat, p.lon], 16), title: 'Show on the map' }, h('strong', {}, p.name), h('span.fresh', {}, [isMarker(p) && 'Just a marker', `${isMarker(p) ? 'within' : 'Within'} ${far(p.radius)}`, p.friends && S.role !== 'friend' && 'friends see the name'].filter(Boolean).join(', ')), hereText(p)),
+    h('.row.tight', {}, h('button.round', { onclick: run(() => placeAlerts(p)), 'aria-label': `Alerts for ${p.name}${isMarker(p) ? ': off' : ''}` }, icon(isMarker(p) ? 'belloff' : 'bell')), mayEdit(p) && h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit')))), 'place' + p.id);
+  return [h('.title', {}, h('h1', {}, 'Places'), S.role !== 'friend' && h('button.primary', { onclick: () => startDraft({ name: '', ...startPoint(), radius: 100 }) }, icon('plus'), 'Add a place')),
     S.places.length > 0 && S.role !== 'friend' && !inCategory('home').length && h('.warn', {}, S.me.admin ? 'Which place is your family’s home? Edit it and choose the category Home.' : 'An admin still has to choose which place is Home.'),
     used.length > 1 && keyed(h('label.pick', {}, h('span', {}, 'Show'), h('select', { onchange: e => { onlyCategory = e.target.value; drawPanel(); } }, h('option', { value: '' }, 'All categories'), used.map(k => h('option', { value: k, selected: k === onlyCategory }, `${CATEGORIES[k][0]} (${inCategory(k).length})`)))), 'pickcat'),
     ...shown.map(k => keyed(h('section.placegroup', {}, h('h2', {}, CATEGORIES[k][0]), h('.people', {}, inCategory(k).map(row))), 'cat-' + k)),
@@ -822,42 +868,40 @@ function startDraft(p) {
   const isHome = p.id && p.category === 'home', other = inCategory('home').find(x => x.id !== p.id); let ownIcon = !!p.id;
   draft.category = p.category || (S.me.admin && !other ? 'home' : 'other');
   const catBox = h('select', { name: 'category', disabled: isHome, onchange: e => { draft.category = e.target.value; if (!ownIcon) draft.icon = CATEGORIES[draft.category][1]; showIcons(); note(); } }, Object.entries(CATEGORIES).filter(([k]) => k !== 'home' || S.me.admin || isHome).map(([k, [name]]) => h('option', { value: k, selected: k === draft.category }, name)));
-  const catNote = h('small', {}), note = () => { catNote.textContent = isHome ? 'Your family’s home. To move this to another place, edit that place and choose Home there.' : draft.category === 'home' ? `The family always hears when someone comes home or leaves.${other ? ` ${other.name} stops being Home.` : ''}` : ''; };
+  const MARKERS = ['store', 'food', 'outdoors', 'services', 'travel', 'fun']; let ownAlerts = !!p.id; // the same list as in db.py
+  const tellBox = h('input', { type: 'checkbox', name: 'alerts', onchange: () => { ownAlerts = true; } });
+  const catNote = h('small', {}), note = () => {
+    tellBox.disabled = draft.category === 'home'; if (tellBox.disabled) tellBox.checked = true; else if (!ownAlerts) tellBox.checked = !MARKERS.includes(draft.category);
+    catNote.textContent = isHome ? 'Your family’s home. To move this to another place, edit that place and choose Home there.' : draft.category === 'home' ? `The family always hears when someone comes home or leaves.${other ? ` ${other.name} stops being Home.` : ''}` : ''; };
   if (!draft.icon) draft.icon = CATEGORIES[draft.category][1];
+  if (p.id) tellBox.checked = !!(p.alerts ?? 1);
   showIcons(); note();
   const nameBox = h('input', { name: 'name', required: true, maxLength: 40, value: p.name, autocomplete: 'off', placeholder: 'Home, School, Dr. Patel' }); let sizeBox, named = p.name;
-  /* Runs only when asked: the public search service does not allow searching on every keystroke. */
   function finder() {
     if (S.config.place_search === false) return '';
-    const list = h('.found', { 'aria-live': 'polite' });
-    const use = r => {
+    const use = (r, list) => {
       draft.at = L.latLng(r.lat, r.lon); draft.radius = r.radius; sizeBox.value = r.radius; size.textContent = far(r.radius);
       if (!nameBox.value || nameBox.value === named) nameBox.value = named = r.name;
       if (r.category && !isHome && !(draft.category === 'home' && r.category === 'family')) { draft.category = catBox.value = r.category; note(); }
       if (!isHome) { draft.icon = draft.category === 'home' ? 'home' : r.icon || CATEGORIES[draft.category][1]; ownIcon = false; showIcons(); }
       list.replaceChildren(h('p.picked', {}, icon('check'), h('span', {}, r.detail))); look(draft.at, 17); drawDraft();
     };
-    return h('form.finder', { onsubmit: async e => {
-      e.preventDefault(); const q = e.target.q.value.trim(); if (!q) return;
+    return placeSearch('Find an address or place', 'Walmart, or 12 Elm St', use, q => {
       const xy = q.match(/^(-?\d{1,2}\.\d+)[,\s]+(-?\d{1,3}\.\d+)$/); // coordinates pasted from another map
-      if (xy && Math.abs(xy[1]) <= 85 && Math.abs(xy[2]) <= 180) return use({ lat: +xy[1], lon: +xy[2], radius: draft.radius, name: '', detail: q });
-      list.replaceChildren(h('p.soft', {}, 'Searching…'));
-      try {
-        const c = visibleCenter(), near = map.getZoom() > 7 ? `&lat=${c.lat.toFixed(1)}&lon=${c.lng.toFixed(1)}` : '', found = await api(`search?q=${encodeURIComponent(q)}${near}`);
-        list.replaceChildren(...found.length ? found.map(r => h('button', { type: 'button', onclick: () => use(r) }, placeIcon(r.icon || 'star'), h('span', {}, h('strong', {}, r.name), h('span.fresh', {}, r.detail)))) : [h('p.soft', {}, 'Nothing found. Try the street address with the town.')]);
-      } catch (x) { list.replaceChildren(h('p.err', {}, x.message)); }
-    } }, h('label', {}, 'Find an address or place', h('.searchbox', {}, h('input', { name: 'q', type: 'search', autocomplete: 'off', enterKeyHint: 'search', maxLength: 200, placeholder: '12 Elm St, Springfield' }), h('button.primary', { type: 'submit', 'aria-label': 'Search' }, icon('search')))), list);
+      return xy && Math.abs(xy[1]) <= 85 && Math.abs(xy[2]) <= 180 && { lat: +xy[1], lon: +xy[2], radius: draft.radius, name: '', detail: q };
+    });
   }
   $('.scroll').shown = null;
   $('.scroll').replaceChildren(h('h1', {}, p.id ? `Edit ${p.name}` : 'Add a place'), finder(), h('p.soft', {}, S.config.place_search === false ? 'Tap the map to move the circle.' : 'Or tap the map to move the circle.'),
     h('form.sheetform', { onsubmit: async e => {
       e.preventDefault();
       try {
-        const made = await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null, category: draft.category, friends: e.target.friends.checked });
-        const name = e.target.name.value.trim(), draftedAlerts = draft.category !== 'home'; done(); toast('Place saved'); if (!p.id && draftedAlerts && S.people.length > 1) await placeAlerts({ id: made.id, name });
+        const made = await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null, category: draft.category, alerts: tellBox.checked, friends: e.target.friends.checked });
+        const name = e.target.name.value.trim(), draftedAlerts = draft.category !== 'home' && tellBox.checked; done(); toast('Place saved'); if (!p.id && draftedAlerts && S.people.length > 1) await placeAlerts({ id: made.id, name });
       } catch (x) { err.textContent = x.message; }
     } }, h('label', {}, 'Name', nameBox), h('label', {}, 'Category', catBox, catNote),
       icons, iconGrid, h('label', {}, h('.day', {}, 'Size', size), sizeBox = h('input', { type: 'range', min: 30, max: Math.max(1000, p.radius), step: 10, value: p.radius, oninput: e => { draft.radius = +e.target.value; size.textContent = far(draft.radius); drawDraft(); } })),
+      h('label.check', {}, tellBox, h('span', {}, 'Alerts when family arrives or leaves', h('small', {}, 'Turn this off for places that are just markers on the map.'))),
       h('label.check', {}, h('input', { type: 'checkbox', name: 'friends', checked: !!p.friends }), h('span', {}, 'Friends can see this place', h('small', {}, 'Otherwise friends only see that someone has stopped, not where that is called.'))), err,
       h('.row', {}, h('button.primary', { type: 'submit' }, 'Save place'), h('button', { type: 'button', onclick: done }, 'Cancel'),
         p.id && !isHome && h('button.danger', { type: 'button', onclick: async () => { if (await ask(`Delete ${p.name}?`, 'Past visits will show as unnamed stops.', 'Delete place')) run(async () => { await api('places/' + p.id, 'DELETE'); done(); })(); } }, 'Delete'))));
@@ -868,12 +912,12 @@ function stopDraft() { draft = null; draftCircle?.remove(); draftCircle = null; 
 
 /* ---- dialogs ---- */
 function open(...kids) { dlg.replaceChildren(...kids); if (!dlg.open) dlg.showModal(); }
-function ask(title, text, yes) {
+function ask(title, text, yes, harmless) {
   return new Promise(ok => {
     dlg.className = '';
     const end = v => { dlg.close(); ok(v); };
     dlg.oncancel = () => ok(false);
-    open(h('.pair', {}, h('h1', {}, title), h('p', {}, text), h('.row', {}, h('button', { onclick: () => end(false) }, 'Cancel'), h('button.danger', { onclick: () => end(true) }, yes))));
+    open(h('.pair', {}, h('h1', {}, title), h('p', {}, text), h('.row', {}, h('button', { onclick: () => end(false) }, 'Cancel'), h(harmless ? 'button.primary' : 'button.danger', { onclick: () => end(true) }, yes))));
   });
 }
 const codes = c => h('dl.codes', {}, h('dt', {}, 'Server'), h('dd', {}, h('code', {}, c.server)), h('dt', {}, 'Code'), h('dd', {}, h('code', {}, c.code)));
@@ -1000,7 +1044,7 @@ const SECTIONS = {
       try { const r = await usesPhone('server', { url: e.target.url.value }); e.target.url.value = r.server; err.className = 'good'; err.textContent = 'This phone now uses that address.'; } catch (x) { err.className = 'err'; err.textContent = x.message; } b.disabled = false; } },
       h('label', {}, 'Server address', h('.searchbox', {}, h('input', { name: 'url', value: st.server, required: true, autocomplete: 'off', inputMode: 'url' }), h('button.primary.wide', { type: 'submit' }, 'Save')), h('small', {}, 'Saved only if it leads to the same server. You stay connected and keep everything.')), err),
       line('Connection', st.text), line('Permissions', st.missing ? `${st.missing} still to allow` : 'Everything is allowed', h('button' + (st.missing ? '.ping' : ''), { onclick: run(() => usesPhone('permissions')) }, st.missing ? 'Finish setup' : 'Review')),
-      toggle('Hide the "Sharing your location" notification', st.hide_ok ? 'Hidden. Your location is still shared.' : 'Android only lets you do this yourself. Turn off the switch at the top of the screen that opens. Sharing keeps working.', st.hide, async v => { const r = await usesPhone('hide', { on: v }); if (r.settings) toast(v ? 'Turn off the switch on the screen that opened' : 'Turn the switch back on to see it again'); }),
+      toggle('Hide the "Sharing your location" notification', st.hide_ok ? 'Hidden. Your location is still shared.' : 'Android lets only you do this. Turn this on, then turn off the switch at the top of the screen that opens. Choosing "Silent" there only mutes it.', st.hide_ok, async v => { const r = await usesPhone('hide', { on: v }); if (r.settings) toast(v ? 'Turn off the switch at the top' : 'Turn the switch back on to see it again'); }),
       line('App version', st.version + (st.update ? `. A newer version is on its way. ${updateText(st.updating?.state, st.updating?.note)}` : ''), st.update && h('button', { onclick: run(async () => { const r = await usesPhone('update'); toast(r.allowed ? 'Updating…' : 'Allow "Update by itself", then try again'); }) }, 'Update now')),
       st.widgets && line('Home screen widget', 'Shows where everyone is without opening the app', h('button', { onclick: run(() => usesPhone('widget')) }, 'Add')),
       line('Saved maps', `${bytes(st.maps)} for use offline`, h('button', { onclick: run(async () => { if (await ask('Clear saved maps?', 'Map areas load again the next time you look at them.', 'Clear maps')) { await usesPhone('clear-maps'); drawPanel(); } }) }, 'Clear')),
@@ -1023,8 +1067,8 @@ const SECTIONS = {
       S.grown && toggle('Speeding', 'Only for people with a speed alert set by an admin, under Family and friends', mine.prefs.speed, pref('speed')), toggle('Low battery', `When a phone drops to ${S.config.low_battery_pct ?? 15}%`, mine.prefs.battery, pref('battery')), toggle('Silent phones', `When a phone hasn't reported for ${span((S.config.quiet_alert_min ?? 60) * 6e4)}, or location is turned off on it`, mine.prefs.quiet, pref('quiet')),
       native && line('Sounds', 'A sound for each kind of alert', h('button', { onclick: run(() => S.phone?.tones ? go('settings', 'sounds') : usesPhone('sounds')) }, 'Choose')),
       h('h2', {}, 'Arrivals and departures'), h('p.soft', {}, 'On for the whole family at every place, unless you change it here.'),
-      h('.people', {}, S.places.map(p => { const n = mine.watches.filter(w => w.place_id === p.id).map(w => who(w.target)?.name).filter(Boolean); return h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)), h('span.who', {}, h('strong', {}, p.name), h('span.fresh', {}, n.length ? n.join(', ') : 'No alerts')), h('button', { onclick: run(() => placeAlerts(p)) }, 'Choose')); })),
-      !S.places.length && h('p.soft', {}, 'No places yet. Add one under Places.')];
+      h('.people', {}, S.places.filter(p => !isMarker(p)).map(p => { const n = mine.watches.filter(w => w.place_id === p.id).map(w => who(w.target)?.name).filter(Boolean); return h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)), h('span.who', {}, h('strong', {}, p.name), h('span.fresh', {}, n.length ? n.join(', ') : 'No alerts')), h('button', { onclick: run(() => placeAlerts(p)) }, 'Choose')); })),
+      S.places.some(isMarker) && h('p.soft', {}, `Just markers, without alerts: ${S.places.filter(isMarker).map(p => p.name).join(', ')}.`), !S.places.length && h('p.soft', {}, 'No places yet. Add one under Places.')];
   } },
   sounds: { title: 'Sounds', icon: 'loud', about: 'Pings, rings, messages, alarms', when: () => native && S.phone?.tones, async view() { return soundRows(await usesPhone('tones')); } },
   safety: { title: 'Safety and trips', icon: 'shield', about: 'Crash detection, automatic trip mode', when: () => native, async view() {
@@ -1264,7 +1308,7 @@ async function startMap() {
   const top = h('.top', {}, h('button.handle', { 'aria-label': 'Resize the panel' }), h('.brand', {}, h('img', { src: '/static/icon.svg', alt: '' }), h('span', {}, S.config.app_name)));
   const panel = h('aside.panel', {}, top, h('.scroll'));
   document.body.classList.toggle('in-app', inApp);
-  app.replaceChildren(h('header.header'), h('.shell.v-people', {}, h('main', { id: 'map' }), h('.tools', {}, h('button', { onclick: fitAll, 'aria-label': 'Show everyone', title: 'Show everyone' }, icon('fit')),
+  app.replaceChildren(h('header.header'), h('.shell.v-people', {}, h('main', { id: 'map' }), h('.tools', {}, h('button', { onclick: () => { setFollow(false); fitAll(); }, 'aria-label': 'Show everyone', title: 'Show everyone' }, icon('fit')), h('button', { id: 'follow', hidden: true, onclick: () => { setFollow(!S.follow); const p = who(S.sel); if (S.follow && p) { if (win || S.scrub != null) { win = null; S.scrub = null; ghost?.remove(); ghost = null; loadHistory(); } look([p.fix.lat, p.fix.lon], Math.max(map.getZoom(), 15)); } } }, icon('target')),
     h('.zoom', {}, h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Zoom in' }, icon('plus')), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Zoom out' }, h('span.minus'))), h('button.sosbtn', { onclick: run(callForHelp), 'aria-label': 'Call for help', title: 'Call for help' }, 'SOS')), panel));
   const placeBar = () => phoneSize.matches ? app.append(bar) : top.append(bar);
   placeBar(); phoneSize.addEventListener('change', () => { placeBar(); drawPanel(); });

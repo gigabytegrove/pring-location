@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from . import VERSION, access, backup, settings
-from .db import AVATARS, CATEGORIES, COLORS, DB, check_password, digest, guess_category, guess_icon, hash_password, now_ms, words_of
+from .db import AVATARS, CATEGORIES, COLORS, DB, MARKERS, check_password, digest, guess_category, guess_icon, hash_password, now_ms, words_of
 from .events import movement
 from .hub import Client, Hub
 from .settings import Config
@@ -415,7 +415,7 @@ def active_sos(viewer: int | None = None) -> list[dict]:
 def public_config(cfg: Config) -> dict:
     return cfg.model_dump() | {"tile_attribution": settings.TILE_ATTRIBUTION, "app_name": settings.APP_NAME,
                                "public_url": public_url() or None,
-                               "place_search": settings.GEOCODER_URL.lower() != "off"}
+                               "place_search": settings.GEOCODER_URL.lower() != "off", "suggest": "off" not in (settings.GEOCODER_URL.lower(), settings.SUGGEST_URL.lower())}
 
 
 def full_state(viewer: int | None) -> dict:
@@ -491,6 +491,8 @@ def place_alerts(viewer: dict, target: int, place_id: int) -> dict:
     """Whether this person hears when that one comes and goes here. Within the family, yes, until they turn it off."""
     if is_home(place_id) and viewer["role"] == "family" and not is_friend(target):
         return {"arrive": 1, "leave": 1}  # coming home and leaving home is always told within the family
+    if not db.one("SELECT 1 FROM places WHERE id=? AND alerts=1", place_id):
+        return {"arrive": 0, "leave": 0}  # just a marker
     if not json.loads(viewer["prefs"]).get("places", True):
         return {"arrive": 0, "leave": 0}
     usual = int(viewer["role"] == "family" and not is_friend(target))
@@ -568,7 +570,7 @@ def may_follow(e: dict, uid: int, place: dict, since: int) -> bool:
     if e["kind"] == "leave":  # still counted as there: wait for one newer report, and see whether it is outside
         return st.get("at") == e["place_id"] and (f["ts"] < since or away > 0)
     spot = st.get("spot")
-    return st.get("at") != e["place_id"] and away <= ALONG_M and (not spot or spot["start"] >= e["ts"] - SAME_MOMENT_MS)
+    return st.get("at") != e["place_id"] and away <= ALONG_M and (not spot or bool(st.get("outside")) or spot["start"] >= e["ts"] - SAME_MOMENT_MS)
 
 
 def settle():
@@ -588,13 +590,48 @@ def settle():
             mine = [x["ts"] for x in db.all("SELECT ts FROM events WHERE user_id=? AND kind=? AND place_id IS ? AND ts>?", viewer, kind, pid, now - 2 * 3_600_000)]
             news = {n["user_id"]: n for n in g if not ((any(abs(n["ts"] - t) <= SAME_MOMENT_MS for t in mine) if kind == "arrive"
                                                        else mine and side_by_side(viewer, n["user_id"])))}  # the viewer was along
-            lead, *rest = [n["id"] for n in news.values()] or [None]
+            if news and (first := earlier_alert(viewer, kind, pid, list(news.values()))):
+                add_to_alert(first, list(news), [n["id"] for n in g], viewer)
+                continue
+            lead = next((n["id"] for n in news.values()), None)
             with db.tx():
                 for n in g:
-                    db.run("UPDATE notices SET due=NULL, others=?, delivered=? WHERE event_id=? AND to_user=?",
-                           json.dumps([i for i in news if i != n["user_id"]] if n["id"] == lead else []), None if n["id"] == lead else now, n["id"], viewer)
+                    if n["id"] == lead:
+                        db.run("UPDATE notices SET due=NULL, others=? WHERE event_id=? AND to_user=?", json.dumps(list(news)[1:]), lead, viewer)
+                    else:
+                        db.run("DELETE FROM notices WHERE event_id=? AND to_user=?", n["id"], viewer)
             if lead and (shown := waiting_notice(news[next(iter(news))] | {"others": json.dumps(list(news)[1:])}, viewer)):
                 hub.send({"type": "notice", "notice": shown}, user_id=viewer, kind="device")
+
+
+def earlier_alert(viewer: int, kind: str, pid: int, late: list[dict]) -> dict | None:
+    """The alert about the rest of the car, when this phone had no signal on the way and only now says that it was there too."""
+    v = re.match(r"(\d+)\.(\d+)\.(\d+)", (db.one("SELECT app_version FROM phones WHERE user_id=?", viewer) or {}).get("app_version") or "")
+    if not v or tuple(map(int, v.groups())) < (1, 9, 1):
+        return None  # older apps can't change an alert that is already on the screen
+    return next((e for e in db.all("""SELECT e.*, n.others FROM notices n JOIN events e ON e.id=n.event_id WHERE n.to_user=? AND n.due IS NULL AND e.kind=? AND e.place_id=?
+                                      AND e.ts>? ORDER BY e.ts DESC""", viewer, kind, pid, now_ms() - 2 * 3_600_000)
+                 if any(abs(e["ts"] - n["ts"]) <= SAME_MOMENT_MS for n in late)), None)
+
+
+def add_to_alert(e: dict, uids: list[int], events: list[int], viewer: int):
+    """Changes "Brad and Jen arrived" into "Brad, Jen and Kaleb arrived", without another sound."""
+    others = json.dumps(list(dict.fromkeys(json.loads(e["others"]) + [u for u in uids if u != e["user_id"]])))
+    with db.tx():
+        for i in events:
+            db.run("DELETE FROM notices WHERE event_id=? AND to_user=?", i, viewer)
+        db.run("UPDATE notices SET others=?, quiet=1, delivered=NULL WHERE event_id=? AND to_user=?", others, e["id"], viewer)
+    if shown := waiting_notice(e | {"others": others, "quiet": 1}, viewer):
+        hub.send({"type": "notice", "notice": shown}, user_id=viewer, kind="device")
+
+
+def was_along(uid: int, news: list):
+    """This phone caught up after a while without signal: whatever is still waiting for it about people it was with isn't news."""
+    for kind, pid, ts in news:
+        for n in db.all("""SELECT e.id, e.user_id, e.ts FROM notices n JOIN events e ON e.id=n.event_id
+                           WHERE n.to_user=? AND n.delivered IS NULL AND e.kind=? AND e.place_id=?""", uid, kind, pid):
+            if abs(n["ts"] - ts) <= SAME_MOMENT_MS and (kind == "arrive" or side_by_side(uid, n["user_id"])):
+                db.run("DELETE FROM notices WHERE event_id=? AND to_user=?", n["id"], uid)
 
 
 def names(uids: list[int]) -> str:
@@ -607,6 +644,8 @@ def waiting_notice(e: dict, viewer: int) -> dict | None:
     shown = may_know(e, viewer)
     if shown and (also := json.loads(e["others"])):
         shown["name"] = names([e["user_id"], *also])
+    if shown and e.get("quiet"):
+        shown["quiet"] = True
     return shown
 
 
@@ -634,7 +673,7 @@ def help_contacts(uid: int) -> list[dict]:
 
 def phone_sync(uid: int) -> dict:
     """Everything a phone must know. Sent on every upload too, so a dropped socket loses nothing."""
-    waiting = db.all("""SELECT e.*, n.others FROM notices n JOIN events e ON e.id=n.event_id WHERE n.to_user=? AND n.delivered IS NULL AND n.due IS NULL
+    waiting = db.all("""SELECT e.*, n.others, n.quiet FROM notices n JOIN events e ON e.id=n.event_id WHERE n.to_user=? AND n.delivered IS NULL AND n.due IS NULL
                         AND e.ts>? ORDER BY e.ts LIMIT 20""", uid, now_ms() - 2 * 3_600_000)
     cfg, app = public_config(db.config()), offer(uid)
     ph = db.one("SELECT up_ask,app_version FROM phones WHERE user_id=?", uid)
@@ -1202,6 +1241,7 @@ def upload(b: Upload, who: Who = Depends(phone)):
         happened(uid, "back", now)
     if b.gps in ("off", "no_permission") and before["gps"] not in ("off", "no_permission", None):
         happened(uid, "location_off", now)
+    was_along(uid, news)
     settle()
     push_person(uid)
     return phone_sync(uid)
@@ -1552,6 +1592,7 @@ class PlaceIn(BaseModel):
     icon: str | None = Field(None, pattern="^[a-z0-9-]{2,40}$")
     friends: bool = False  # may friends see its name?
     category: str | None = None  # None: work it out, or leave it as it is
+    alerts: bool | None = None  # tell the family about coming and going, or just a marker? None: whatever suits the category
 
 
 PLACE_KINDS = {  # OpenStreetMap types -> our icons
@@ -1569,38 +1610,136 @@ search_gate = asyncio.Lock()
 search_last = 0.0
 
 
+NEARBY_M = 80_000
+
+
 @app.get("/api/search")
-async def search(q: str, request: Request, lat: float | None = None, lon: float | None = None, who: Who = Depends(person)):
-    """Finds an address or place by name, once per press of Search. Nearby matches come first."""
-    global search_last
+async def search(q: str, request: Request, lat: float | None = None, lon: float | None = None, typing: bool = False, who: Who = Depends(person)):
+    """Finds an address or place by name, closest first. With typing=1 it answers while someone types, from the service made for that.
+    lat and lon are only for looking somewhere else; normally it is about where this person is."""
+    throttle(f"search:{who.user_id}", limit=120, window=60)
     q = " ".join(q.split())[:200]
     if len(q) < 3:
         raise HTTPException(400, "Type at least three letters")
     if settings.GEOCODER_URL.lower() == "off":
         raise HTTPException(404, "Address search is turned off on this server")
+    at = (lat, lon) if lat is not None and lon is not None and abs(lat) <= 85 and abs(lon) <= 180 else await asyncio.to_thread(whereabouts, who.user_id)
+    lang = request.headers.get("accept-language", "en")
+    found, failed = [], None
+    try:
+        found = await asyncio.wait_for(suggestions(q, at, lang), 8)
+    except (HTTPException, asyncio.TimeoutError) as e:
+        failed = e if isinstance(e, HTTPException) else HTTPException(502, "Address search isn't answering. Try again, or tap the map instead.")
+    if not typing:  # asked for on purpose: the second service knows some addresses the first doesn't
+        try:
+            more = await lookup(q, at, lang)
+            found = found + [m for m in more if not any(m["name"].lower() == f["name"].lower() and distance_m(m["lat"], m["lon"], f["lat"], f["lon"]) < 150 for f in found)]
+        except HTTPException as e:
+            failed = failed and e
+    if failed and not found:
+        raise failed
+    return ranked(q, found, at)[:8]
+
+
+def whereabouts(uid: int) -> tuple[float, float] | None:
+    """Where this person is, or else their Home."""
+    f = last_fix(uid) or next((vars(p) for p in places_for(uid) if p.category == "home"), None)
+    return (f["lat"], f["lon"]) if f else None
+
+
+def ranked(q: str, found: list[dict], at: tuple[float, float] | None) -> list[dict]:
+    """What matches every word comes first, then what is nearby, by distance. A street named after a shop comes after the shop."""
+    asked = [w for w in re.findall(r"\w+", q.lower()) if len(w) > 1]
+
+    def order(x):
+        i, f = x
+        have = re.findall(r"\w+", f"{f['name']} {f['detail']}".lower())
+        near = f["away_m"] is not None and f["away_m"] <= NEARBY_M
+        return (sum(not any(h.startswith(w) for h in have) for w in asked), not near, f["street"] and not re.search(r"\d", q), f["away_m"] if near else i)
+    out = [f | {"away_m": round(distance_m(at[0], at[1], f["lat"], f["lon"])) if at else None} for f in found]
+    return [{k: v for k, v in f.items() if k != "street"} for _, f in sorted(enumerate(out), key=order)]
+
+
+def remembered(key: str) -> list | None:
+    hit = searches.get(key)
+    return hit[1] if hit and time.monotonic() - hit[0] < 86400 else None
+
+
+def remember(key: str, found: list) -> list:
+    if len(searches) > 1000:
+        searches.clear()
+    searches[key] = (time.monotonic(), found)
+    return found
+
+
+async def suggestions(q: str, at, lang: str) -> list[dict]:
+    """Photon: made for searching while typing, and it puts places nearby first. It only learns the rough area, about 10 km."""
+    if settings.SUGGEST_URL.lower() == "off":
+        return []
+    params = {"q": q, "limit": 15}
+    if (short := lang[:2].lower()) in ("en", "de", "fr", "it"):
+        params["lang"] = short
+    if at:
+        params |= {"lat": round(at[0], 1), "lon": round(at[1], 1), "zoom": 10, "location_bias_scale": 0.1}
+    key = json.dumps(["photon", params]).lower()
+    if (hit := remembered(key)) is not None:
+        return hit
+    for last in (False, False, True):  # it drops a connection now and then
+        try:
+            r = await app.state.http.get(settings.SUGGEST_URL + "/api/", params=params, timeout=6)
+            r.raise_for_status()
+            return remember(key, [f for x in r.json()["features"] if (f := suggestion(x))])
+        except httpx.TransportError as e:
+            await asyncio.sleep(.2)
+            if last:
+                log.warning("Place suggestions failed: %s", type(e).__name__)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+            log.warning("Place suggestions failed: %s", type(e).__name__)
+            break
+    raise HTTPException(502, "Address search isn't answering. Try again, or tap the map instead.")
+
+
+def suggestion(x: dict) -> dict | None:
+    p, (lon, lat) = x["properties"], x["geometry"]["coordinates"]
+    street = " ".join(filter(None, (p.get("housenumber"), p.get("street"))))
+    name = p.get("name") or street
+    if not name:
+        return None
+    town = p.get("city") or p.get("district") or p.get("county")
+    detail = ", ".join(dict.fromkeys(v for v in (street, town, p.get("state"), p.get("postcode")) if v and v != name))
+    west, north, east, south = p.get("extent") or (lon, lat, lon, lat)
+    kind, value = p.get("osm_key"), p.get("osm_value", "")
+    icon = PLACE_KINDS.get(value) or ("shop" if kind == "shop" else "work" if kind == "office" else "home" if kind == "building" and not p.get("name") else None)
+    return place_found(name, detail or p.get("country", ""), lat, lon, south, north, west, east, icon, value, kind == "highway")
+
+
+def place_found(name, detail, lat, lon, south, north, west, east, icon, value, street) -> dict:
+    reach = max(distance_m(south, lon, north, lon), distance_m(lat, west, lat, east)) / 2
+    return {"name": name[:40], "detail": detail, "lat": lat, "lon": lon, "radius": round(min(500, max(80, reach * 1.1)) / 10) * 10, "icon": icon,
+            "category": OSM_CATEGORY.get(value) or guess_category(name, icon), "street": street}
+
+
+async def lookup(q: str, at, lang: str) -> list[dict]:
+    """Nominatim: exact addresses. Its rules allow one search per second and none while typing."""
+    global search_last
     params = {"q": q, "format": "jsonv2", "limit": 6, "addressdetails": 1}
-    if lat is not None and lon is not None and abs(lat) <= 85 and abs(lon) <= 180:
-        lat, lon = round(lat, 1), round(lon, 1)
+    if at:
+        lat, lon = round(at[0], 1), round(at[1], 1)
         params["viewbox"] = f"{lon - .7:.1f},{lat + .5:.1f},{lon + .7:.1f},{lat - .5:.1f}"
-    key = json.dumps([params, request.headers.get("accept-language", "")]).lower()
-    async with search_gate:  # the public service allows one search per second for the whole server
-        if (hit := searches.get(key)) and time.monotonic() - hit[0] < 86400:
-            return hit[1]
+    key = json.dumps([params, lang]).lower()
+    async with search_gate:
+        if (hit := remembered(key)) is not None:
+            return hit
         await asyncio.sleep(max(0, search_last + 1.1 - time.monotonic()))
         try:
-            r = await request.app.state.http.get(settings.GEOCODER_URL + "/search", params=params, headers={
-                "Accept-Language": request.headers.get("accept-language", "en")})
+            r = await app.state.http.get(settings.GEOCODER_URL + "/search", params=params, headers={"Accept-Language": lang})
             r.raise_for_status()
-            found = [search_result(x) for x in r.json()]
+            return remember(key, [search_result(x) for x in r.json()])
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
             log.warning("Address search failed: %s", type(e).__name__)
             raise HTTPException(502, "Address search isn't answering. Try again, or tap the map instead.")
         finally:
             search_last = time.monotonic()
-        if len(searches) > 500:
-            searches.clear()
-        searches[key] = (time.monotonic(), found)
-    return found
 
 
 def cell(lat: float, lon: float) -> str:
@@ -1650,11 +1789,8 @@ def search_result(x: dict) -> dict:
     detail = ", ".join(dict.fromkeys(p for p in (street, town, a.get("state"), a.get("postcode")) if p and p != name))
     south, north, west, east = map(float, x["boundingbox"])
     lat, lon = float(x["lat"]), float(x["lon"])
-    reach = max(distance_m(south, lon, north, lon), distance_m(lat, west, lat, east)) / 2
     icon = PLACE_KINDS.get(x.get("type", "")) or ("shop" if x.get("category") == "shop" else "work" if x.get("category") == "office" else None)
-    return {"name": name[:40], "detail": detail or x["display_name"], "lat": lat, "lon": lon,
-            "radius": round(min(500, max(80, reach * 1.1)) / 10) * 10, "icon": icon,
-            "category": OSM_CATEGORY.get(x.get("type", "")) or guess_category(name, icon)}
+    return place_found(name, detail or x["display_name"], lat, lon, south, north, west, east, icon, x.get("type", ""), x.get("category") == "highway")
 
 
 def need_place(pid: int, who: Who):
@@ -1693,8 +1829,9 @@ def add_place(b: PlaceIn, who: Who = Depends(person)):
     category = pick_category(b, who)
     if who.admin and b.category is None and "home" in words_of(b.name) and not db.one("SELECT 1 FROM places WHERE category='home'"):
         category = "home"
-    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon,owner,friends,category) VALUES(?,?,?,?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
-                 b.icon or guess_icon(b.name), who.user_id, b.friends, category).lastrowid
+    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon,owner,friends,category,alerts) VALUES(?,?,?,?,?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
+                 b.icon or guess_icon(b.name), who.user_id, b.friends, category,
+                 category == "home" or (category not in MARKERS if b.alerts is None else b.alerts)).lastrowid
     places_changed()
     return {"id": pid}
 
@@ -1702,8 +1839,8 @@ def add_place(b: PlaceIn, who: Who = Depends(person)):
 @app.put("/api/places/{pid}")
 def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
     need_place(pid, who)
-    if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon), friends=?, category=? WHERE id=?",
-                  b.name.strip(), b.lat, b.lon, b.radius, b.icon, b.friends, pick_category(b, who, pid), pid).rowcount:
+    if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon), friends=?, category=?, alerts=COALESCE(?,alerts) WHERE id=?",
+                  b.name.strip(), b.lat, b.lon, b.radius, b.icon, b.friends, pick_category(b, who, pid), 1 if b.category == "home" else b.alerts, pid).rowcount:
         raise HTTPException(404, "No such place")
     places_changed()
     return {"ok": True}

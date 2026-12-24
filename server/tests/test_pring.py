@@ -213,19 +213,45 @@ def test_photo(c):
 
 def test_search(c, monkeypatch):
     import httpx
-    asked = []
+    asked, down = [], []
 
     def answer(req):
         asked.append(req)
-        return httpx.Response(200, json=[{"lat": "40", "lon": "-75", "name": "Elm School", "type": "school", "category": "amenity",
-            "display_name": "Elm School, 1 Elm St", "boundingbox": ["39.999", "40.001", "-75.001", "-74.999"],
-            "address": {"house_number": "1", "road": "Elm St", "town": "Elmville", "state": "Pennsylvania"}}])
+        if req.url.host in down:
+            raise httpx.ConnectError("down")
+        if req.url.host == "photon.komoot.io":
+            place = lambda name, lat, lon, **k: {"geometry": {"coordinates": [lon, lat]}, "properties": {"name": name, "osm_key": "shop", "osm_value": "supermarket", "city": "Atlanta", "state": "Georgia"} | k}
+            return httpx.Response(200, json={"features": [
+                place("Walmart Supercenter", 45.5, -122.6, city="Portland", state="Oregon"), place("Walmart Way", 33.71, -84.4, osm_key="highway", osm_value="residential"),
+                place("Walmart Supercenter", 33.8, -84.4, street="Decatur Road", housenumber="2525", extent=[-84.401, 33.801, -84.399, 33.799]), place("Walmart Supercenter", 33.68, -84.41)]})
+        return httpx.Response(200, json=[{"lat": "33.72", "lon": "-84.4", "name": "Elm School", "type": "school", "category": "amenity",
+            "display_name": "Elm School, 1 Elm St", "boundingbox": ["33.719", "33.721", "-84.401", "-84.399"],
+            "address": {"house_number": "1", "road": "Elm St", "town": "Elmville", "state": "Georgia"}}])
     main.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
-    for _ in range(2):  # the repeat comes from memory
-        r = c.get("/api/search", params={"q": "elm  school", "lat": 40.12345, "lon": -75.1}).json()
-    assert len(asked) == 1 and r[0]["icon"] == "school" and r[0]["detail"] == "1 Elm St, Elmville, Pennsylvania"
-    assert 80 <= r[0]["radius"] <= 150 and "40.12345" not in str(asked[0].url)
-    assert c.get("/api/search", params={"q": "ab"}).status_code == 400
+    phone = connect(c, 1)
+    look = lambda **k: c.get("/api/search", params=k, headers=phone)
+    assert look(q="ab").status_code == 400
+    c.post("/api/points", json={"points": [{"ts": int(time.time() * 1000), "lat": 33.70123, "lon": -84.40456, "acc": 5}]}, headers=phone)
+    # While typing: around where the person is, closest first, the street after the shops, and the other end of the country last.
+    r = look(q="walmart", typing=1).json()
+    assert [(x["name"], x["detail"]) for x in r] == [("Walmart Supercenter", "Atlanta, Georgia"), ("Walmart Supercenter", "2525 Decatur Road, Atlanta, Georgia"),
+                                                     ("Walmart Way", "Atlanta, Georgia"), ("Walmart Supercenter", "Portland, Oregon")]
+    assert r[0]["category"] == "store" and 2000 < r[0]["away_m"] < 3000 and "street" not in r[0]
+    assert len(asked) == 1 and asked[0].url.host == "photon.komoot.io" and "33.70123" not in str(asked[0].url)  # only the rough area leaves the server
+    look(q="walmart", typing=1)
+    assert len(asked) == 1  # the repeat comes from memory
+    assert look(q="walmart oregon", typing=1).json()[0]["detail"] == "Portland, Oregon"  # unless they say so
+    assert look(q="walmart", typing=1, lat=45.5, lon=-122.6).json()[0]["detail"] == "Portland, Oregon"  # or look at the map there
+    # Pressing Search asks the address service too. That one is never asked while typing.
+    assert not [x for x in asked if x.url.host == "nominatim.openstreetmap.org"]
+    r = look(q="elm school").json()
+    assert r[0]["name"] == "Elm School" and r[0]["detail"] == "1 Elm St, Elmville, Georgia" and r[0]["icon"] == "school" and 80 <= r[0]["radius"] <= 150
+    # Either service may be out.
+    down.append("photon.komoot.io")
+    assert look(q="elm school 2").json()[0]["name"] == "Elm School" and look(q="elm school 2", typing=1).status_code == 502
+    down[:] = ["nominatim.openstreetmap.org"]
+    main.searches.clear()
+    assert look(q="walmart").json()[0]["name"] == "Walmart Supercenter"
 
 
 def test_phone_map_socket(c):
@@ -1007,8 +1033,8 @@ def news(c, who):
 
 def test_one_alert_for_everyone_who_comes_along(c):
     (jen, kaleb, sharon), (j, k, s), b = family(c, "Jen", "Kaleb", "Sharon")
-    for n, lat in (("Home", 40), ("Mall", 40.2)):
-        c.post("/api/places", json={"name": n, "lat": lat, "lon": -75, "radius": 100})
+    for n, lat in (("Home", 40), ("Camp", 40.2)):
+        c.post("/api/places", json={"name": n, "lat": lat, "lon": -75, "radius": 100, "alerts": True})
     for w in (b, j, k):
         at(c, w, 40.2)
     at(c, s, 40)          # Sharon stays home
@@ -1018,7 +1044,7 @@ def test_one_alert_for_everyone_who_comes_along(c):
         at(c, w, 40.1, 1, ago=5, speed=20)                    # all on the road, in one car
     main.db.run("UPDATE notices SET due=1 WHERE due IS NOT NULL"); main.settle()
     everyone = lambda got, kind, place: len(got) == 1 and got[0][::2] == (kind, place) and sorted(got[0][1].replace(" and ", ", ").split(", ")) == ["Brad", "Jen", "Kaleb"]
-    assert everyone(news(c, s), "leave", "Mall") and news(c, b) == [] and news(c, j) == []
+    assert everyone(news(c, s), "leave", "Camp") and news(c, b) == [] and news(c, j) == []
     move_back(4)
     at(c, s, 40, 1)
     at(c, j, 40.0011, 0, ago=110); at(c, b, 40.0011, 0, ago=110)  # 120 m from the door
@@ -1126,3 +1152,81 @@ def test_connections_are_kept_alive(c, monkeypatch):
     with socket(c, {"Origin": "http://testserver"}) as ws:  # a quiet screen hears something before a proxy gives up on it
         while ws.receive_json()["type"] != "alive":
             pass
+
+
+def test_couple_comes_home(c):
+    """Brad and Jen come home together: nothing for the two of them, one alert each for Kaleb, who is out, and Sharon, who is home."""
+    (jen, kaleb, sharon), (j, k, s), b = family(c, "Jen", "Kaleb", "Sharon")
+    c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100})
+    at(c, b, 40.2); at(c, j, 40.2); at(c, k, 41); at(c, s, 40)
+    move_back(5)
+    at(c, k, 41); at(c, s, 40)
+    at(c, j, 40.0011, 0, ago=100)                             # turning into the street
+    at(c, b, 40.0001, 1.5); at(c, j, 40.0001, 1.5)
+    main.db.run("UPDATE notices SET due=1 WHERE due IS NOT NULL"); main.settle()
+    assert news(c, b) == [] and news(c, j) == []
+    for who in (k, s):
+        (kind, name, place), = news(c, who)
+        assert kind == "arrive" and place == "Home" and name in ("Brad and Jen", "Jen and Brad")
+
+
+def test_late_phone_joins_the_alert(c):
+    (jen, kaleb, sharon), (j, k, s), b = family(c, "Jen", "Kaleb", "Sharon")
+    c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100})
+    for w in (b, j, k):
+        at(c, w, 40.2)
+    at(c, s, 40)
+    move_back(5)
+    ver = lambda v: main.db.run("UPDATE phones SET app_version=?", v)
+    ver("1.9.1 (700)")
+    get = lambda who, v="1.9.1 (700)": c.post("/api/points", json={"points": [], "app_version": v}, headers=who).json()["notices"]
+    at(c, s, 40, 1); at(c, j, 40.0001, 3)
+    main.db.run("UPDATE notices SET due=1 WHERE due IS NOT NULL"); main.settle()
+    ver("1.9.1 (700)")
+    first, = get(s)
+    assert first["name"] == "Jen" and "quiet" not in first
+    c.post("/api/notices/seen", json={"ids": [first["id"]]}, headers=s)
+    ver("1.9.1 (700)")
+    got = at(c, k, 40.0002, 3)["notices"]  # Kaleb was in the car without signal
+    assert got == []                       # and isn't told what he was there for
+    changed, = get(s)
+    assert changed == first | {"name": "Jen and Kaleb", "quiet": True}
+    # An app that can't change an alert gets a second one instead.
+    ver("1.8.0 (600)")
+    at(c, b, 40.0001, 2.5)
+    ver("1.8.0 (600)")
+    extra = [n["name"] for n in get(s, "1.8.0 (600)") if n["id"] != first["id"]]
+    assert extra == ["Brad"]
+
+
+def test_markers(c, tmp_path):
+    (jen,), (j,), b = family(c, "Jen")
+    add = lambda n, lat, **k: c.post("/api/places", json={"name": n, "lat": lat, "lon": -75, "radius": 100} | k).json()["id"]
+    home, shop, school = add("Home", 40), add("Walmart", 40.1), add("School", 40.2)
+    on = lambda: {p["name"]: p["alerts"] for p in c.get("/api/state").json()["places"]}
+    assert on() == {"Home": 1, "Walmart": 0, "School": 1}
+    at(c, j, 40)
+    move_back(5)
+    at(c, j, 40.1, 3)
+    main.db.run("UPDATE notices SET due=1 WHERE due IS NOT NULL"); main.settle()
+    assert [(k, p) for k, _, p in news(c, b)] == [("leave", "Home")]                        # nobody is told about the store...
+    assert ("arrive", "Walmart") in [(e["kind"], e["place"]) for e in c.get("/api/activity").json()]  # ...but it is on the list
+    body = {"name": "Walmart", "lat": 40.1, "lon": -75, "radius": 100}
+    c.put(f"/api/places/{shop}", json=body | {"alerts": True}); assert on()["Walmart"] == 1
+    c.put(f"/api/places/{shop}", json=body); assert on()["Walmart"] == 1                    # an older app changes nothing
+    c.put(f"/api/places/{home}", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100, "category": "home", "alerts": False}); assert on()["Home"] == 1
+    assert {w["place_id"] for w in c.get("/api/alerts", headers=b).json()["watches"]} == {home, shop, school}
+    # Existing stores become markers, except where someone had chosen alerts.
+    from app.db import DB
+    d = DB(tmp_path / "x.db")
+    d.run("INSERT INTO users(id,name,admin,color,created) VALUES(1,'Brad',1,'#000000',1),(2,'Jen',0,'#000000',1)")
+    d.run("INSERT INTO places(id,name,lat,lon,radius,category) VALUES(1,'Target',1,1,100,'store'),(2,'Aldi',1,1,100,'store'),(3,'School',1,1,100,'school')")
+    d.run("INSERT INTO watches VALUES(1,2,2,1,0)")
+    d.run("ALTER TABLE places DROP COLUMN alerts")
+    d.c.close()
+    assert {p["name"]: p["alerts"] for p in DB(tmp_path / "x.db").all("SELECT * FROM places")} == {"Target": 0, "Aldi": 1, "School": 1}
+    import re
+    from pathlib import Path
+    from app.db import MARKERS
+    js = (Path(main.__file__).parent.parent / "static/app.js").read_text()
+    assert re.findall(r"'(\w+)'", re.search(r"const MARKERS = \[(.*?)\]", js)[1]) == list(MARKERS)

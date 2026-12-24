@@ -23,7 +23,10 @@ TILE_ATTRIBUTION = env("PRING_TILE_ATTRIBUTION", "© OpenStreetMap contributors"
 TILE_CACHE_DAYS = int(env("PRING_TILE_CACHE_DAYS", "30"))
 
 # Address search. Any Nominatim-compatible server; "off" removes the search box.
-GEOCODER_URL = env("PRING_GEOCODER_URL", "https://nominatim.openstreetmap.org").rstrip("/")
+PUBLIC_GEOCODER = "https://nominatim.openstreetmap.org"
+GEOCODER_URL = (env("PRING_GEOCODER_URL", "") or PUBLIC_GEOCODER).rstrip("/")
+# Suggestions while typing, from any Photon server. Someone who runs their own geocoder probably doesn't want a public one asked as well.
+SUGGEST_URL = (env("PRING_SUGGEST_URL", "") or ("https://photon.komoot.io" if GEOCODER_URL == PUBLIC_GEOCODER else "off")).rstrip("/")
 
 
 class Config(BaseModel):

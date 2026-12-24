@@ -60,7 +60,7 @@
     <string name="p_battery_why">So Android doesn\'t stop updates to save battery</string>
     <string name="p_screen">Full-screen alarm</string>
     <string name="p_screen_why">So a call for help shows on a locked phone</string>
-    <string name="sharing_hide">Swipe away, or tap to turn this off for good</string>
+    <string name="sharing_hide">Tap, then turn off the switch, and you won\'t see this again</string>
     <string name="hide">Hide</string>
     <string name="hidden">Hidden</string>
     <string name="p_hide">Hide \"Sharing your location\"</string>

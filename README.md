@@ -11,6 +11,7 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 - **Family icons:** upload a photo, or choose from more than 320 people, animals, food, hobbies and symbols, plus initials. Places have over 100 icons of their own
 - **Friends:** invite someone outside the family and choose, person by person, who they see and who sees them
 - **Places by search:** find an address or a place by name, or tap the map. Places are grouped by category: doctors, stores, schools and more
+- **Follow someone:** open a person and the map moves along with them until you drag it away; the target button starts following again
 - **Works offline:** the app opens with no connection and shows the last known positions, saved days and any map area you've looked at
 - **Live map** with who is where, how long they have been there, speed, battery and accuracy
 - **Last 24 hours** of movement on the map, with a timeline of stops, durations and trips
@@ -93,9 +94,11 @@ Refused sign-ins are also in `docker compose logs pring` as `Sign-in refused fro
 
 **Home.** The family has one place with the category Home. Only admins can change it, and it can't be deleted; to move it, give another place that category. Coming home and leaving home is always told within the family, whatever anyone's settings say. After an hour at home the people list just says "Home".
 
-**Together.** When several people arrive or leave together, everyone else gets one alert with all the names, and the people who were along get none about each other. If someone nearby hasn't quite come in yet, the alert waits for them, up to two minutes. Speed and trip alerts work the same way: one per car.
+**Together.** When several people arrive or leave together, everyone else gets one alert with all the names, and the people who were along get none about each other. If someone nearby hasn't quite come in yet, the alert waits for them, up to two minutes. Someone whose phone had no signal on the way is added to the alert later, without another sound. Speed and trip alerts work the same way: one per car.
 
-**Arrivals and departures.** Within the family these are on for everyone and every place. Change it under **Settings, Alerts**, or with the bell next to a place. Everyone chooses for themselves. An arrival is announced after about a minute and a departure after about three, so GPS drift doesn't set them off. **Activity** lists what happened.
+**Markers.** Not every place needs alerts. Stores, restaurants, parks, services, travel and entertainment start as markers: they have a name on the map and show up in **Activity**, but nobody is notified. Switch any place either way with its bell under **Places**, or when you edit it.
+
+**Arrivals and departures.** Within the family these are on for everyone, at every place that isn't a marker. Change it under **Settings, Alerts**, or with the bell next to a place. Everyone chooses for themselves. An arrival is announced after about a minute and a departure after about three, so GPS drift doesn't set them off. **Activity** lists what happened.
 
 **Low battery and silent phones.** You're told when a phone drops to 15%, and when one hasn't reported for an hour or has location turned off. Change both limits under **Settings, Tracking**.
 
@@ -217,7 +220,7 @@ A phone in a pocket or a car keeps GPS on the whole time. If a phone still drain
 
 **Sounds.** Under **Settings, Sounds** in the app, choose a sound for each kind of alert: ping, ring on silent, find my phone, messages, arrivals and trips, warnings, calls for help, and the crash check. Use one of Pring's 12 or any ringtone on the phone. Each phone has its own choices. The four that ring in a loop at alarm volume can't be made silent.
 
-**The "Sharing your location" notification.** Android requires one while an app shares location in the background, and only you can hide it: tap the notification and turn off the switch. Sharing keeps working. On Android 13 and newer you can also just swipe it away, until the phone restarts or the app updates.
+**The "Sharing your location" notification.** Android requires one while an app shares location in the background, and only you can hide it: tap it and turn off the switch at the top. That is permanent, and sharing keeps working. Choosing "Silent" only mutes it. Swiping it away works too, on Android 13 and newer, until the phone restarts or the app updates.
 
 ## Know the limits
 
@@ -257,7 +260,7 @@ docker compose up -d pring
 
 Also keep a copy of `signing/` (the app's signing key), which is not in the backups. If you lose the key, phones must uninstall the app before they can install a new build.
 
-**Address search** uses OpenStreetMap's public Nominatim service by default. Your server sends the text you search for and the rough area of the map, never anyone's position or name. The service's [usage policy](https://operations.osmfoundation.org/policies/nominatim/) allows at most one search per second and forbids search-as-you-type and bulk lookups, so Pring searches only when you press Search, and remembers results for a day. To use your own Nominatim server or turn it off, set `PRING_GEOCODER_URL`.
+**Address search** looks around you, closest first. While you type, your server asks [Photon](https://photon.komoot.io), a free service built on OpenStreetMap data. When you press Search it also asks OpenStreetMap's Nominatim, whose [rules](https://operations.osmfoundation.org/policies/nominatim/) allow one search per second and none while typing. Both get the text you typed and your area rounded to about 10 km, never an exact position or a name. The distances are worked out on your server. Answers are remembered for a day. To use your own servers or turn this off, set `PRING_SUGGEST_URL` and `PRING_GEOCODER_URL`.
 
 **Street addresses** for stops at unnamed places use the same service. When someone opens a day, your server sends the position of each unnamed stop, once and without a name. Turn that off under **Settings, Tracking**; then only stops where someone presses **Find address** are sent.
 

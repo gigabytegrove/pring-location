@@ -192,6 +192,16 @@ class PringTest {
         assertNull(Engine.uploaded)
     }
 
+    @Test fun oneAlertGrowsWithoutAnotherSound() {
+        val n = shadowOf(app.getSystemService(NotificationManager::class.java))
+        fun say(name: String, more: String = "") { Engine.onMessage("""{"type":"notice","notice":{"id":77,"ts":1,"user_id":3,"name":"$name","kind":"arrive","place":"Home","value":null,"note":null$more}}"""); settle() }
+        say("Brad and Jen"); assertEquals("Brad and Jen arrived at Home", shadowOf(n.getNotification("77", 7)).contentTitle)
+        app.getSystemService(NotificationManager::class.java).cancel("77", 7); say("Brad and Jen"); assertNull("the same one isn't shown twice", n.getNotification("77", 7))
+        say("Brad, Jen and Kaleb", ""","quiet":true"""); val x = n.getNotification("77", 7)
+        assertEquals("Brad, Jen and Kaleb arrived at Home", shadowOf(x).contentTitle); assertEquals("silent", "silent", x.group)
+        Notify.noticeDone("77")
+    }
+
     private fun ask(path: String, method: String = "GET") = Engine.bridge.handle(JSONObject().put("id", 1).put("path", path).put("method", method))
 
     @Test fun mapOpensFromThePhoneWhenTheServerIsGone() {
@@ -386,6 +396,7 @@ class PringTest {
     }
 
     @Test fun sharingNoticeStaysOutOfTheWay() {
+        assertTrue("nothing to press by accident", Notify.tracking().actions.isNullOrEmpty())
         val n = Notify.tracking()
         assertEquals("can be swiped away", 0, n.flags and android.app.Notification.FLAG_ONGOING_EVENT)
         val m = app.getSystemService(android.app.NotificationManager::class.java)

@@ -61,12 +61,11 @@ object Notify {
     fun trackingSettings(c: Context): Intent = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
         .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, c.packageName).putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, TRACKING)
 
-    /** Android demands one while sharing runs. It never changes, so it stays gone once swiped away, and a tap leads to turning it off for good. */
+    /** Android demands one while sharing runs. It never changes, so it stays gone once swiped away, and a tap leads to turning it off for good. No buttons: they are too easy to hit while swiping. */
     fun tracking(): Notification = NotificationCompat.Builder(c, TRACKING).setSmallIcon(R.drawable.ic_notify)
         .setContentTitle(c.getString(R.string.sharing_title)).setContentText(c.getString(R.string.sharing_hide)).setOngoing(false).setOnlyAlertOnce(true).setSilent(true).setShowWhen(false)
         .setPriority(NotificationCompat.PRIORITY_MIN).setVisibility(NotificationCompat.VISIBILITY_SECRET)
         .setContentIntent(PendingIntent.getActivity(c, 15, trackingSettings(c).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-        .addAction(0, c.getString(R.string.call_for_help), open(MainActivity::class.java, 2) { action = MainActivity.ASK_HELP })
         .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED).build()
 
     fun ping(id: String, from: String) {
@@ -96,6 +95,7 @@ object Notify {
             "location_off" -> c.getString(R.string.n_off, name); else -> return // from a newer server
         }
         post(7, n.getString("id"), NotificationCompat.Builder(c, channel(if (kind in WORRIES) Tones.Kind.CARE else Tones.Kind.NEWS)).setSmallIcon(R.drawable.ic_notify).setContentTitle(text).setContentText(more)
+            .setSilent(n.optBoolean("quiet")) // a change to an alert that already sounded
             .setWhen(n.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).apply {
                 // Home sick? One tap ends today's alerts about them, for everyone.
                 if (kind == "missing") addAction(0, c.getString(R.string.off_today), PendingIntent.getBroadcast(c, 20_000 + n.getInt("user_id"), Intent(c, ReplyReceiver::class.java).setAction("off")

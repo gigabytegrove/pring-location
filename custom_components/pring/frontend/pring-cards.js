@@ -1,7 +1,12 @@
 /* Pring cards for Home Assistant dashboards: a live map and a list of people. Loaded by the integration; nothing to install. */
 const FILES = new URL('.', import.meta.url).href;
 const PIN = 38, STACK_PX = 26;
-const PLACE_ICONS = { home: 'home', school: 'school', work: 'briefcase', friends: 'account-heart', shop: 'cart', gym: 'dumbbell', park: 'tree', doctor: 'medical-bag', food: 'silverware-fork-knife', church: 'church', star: 'star' };
+const PLACE_ICONS = { home: 'home', school: 'school', work: 'briefcase', friends: 'account-heart', shop: 'cart', gym: 'dumbbell', park: 'tree', doctor: 'medical-bag', food: 'silverware-fork-knife', church: 'church', star: 'star',
+  tooth: 'tooth', stethoscope: 'stethoscope', pill: 'pill', hospital: 'hospital-building', 'first-aid': 'medical-bag', 'shopping-cart': 'cart', 'shopping-bag': 'shopping', basket: 'basket', storefront: 'storefront', 't-shirt': 'tshirt-crew', 'fork-knife': 'silverware-fork-knife', coffee: 'coffee', pizza: 'pizza', hamburger: 'hamburger', 'ice-cream': 'ice-cream', 'graduation-cap': 'school', books: 'bookshelf', backpack: 'bag-personal', baby: 'baby', 'baby-carriage': 'baby-carriage', briefcase: 'briefcase', desktop: 'desktop-classic', warehouse: 'warehouse', factory: 'factory', barbell: 'dumbbell', 'soccer-ball': 'soccer', basketball: 'basketball', football: 'football', baseball: 'baseball', golf: 'golf', 'swimming-pool': 'pool', 'gas-pump': 'gas-station', 'charging-station': 'ev-station', airplane: 'airplane', train: 'train', bus: 'bus', car: 'car', bank: 'bank', scissors: 'content-cut', wrench: 'wrench', 'washing-machine': 'washing-machine', bed: 'bed', 'film-slate': 'movie', 'paw-print': 'paw', heart: 'heart', campfire: 'campfire', tent: 'tent', cross: 'cross', mosque: 'mosque', synagogue: 'synagogue', boat: 'sail-boat', fish: 'fish', horse: 'horse', gift: 'gift', cake: 'cake', flag: 'flag', key: 'key' };
+/* Any other drawing: what kind of place it is. */
+const CATEGORY_ICONS = { home: 'home', family: 'home-heart', health: 'medical-bag', school: 'school', work: 'briefcase', store: 'cart', food: 'silverware-fork-knife', outdoors: 'tree', fun: 'party-popper', worship: 'hands-pray', fitness: 'dumbbell', services: 'wrench', travel: 'car' };
+const placeIcon = p => PLACE_ICONS[p.icon] || CATEGORY_ICONS[p.category] || 'map-marker';
+const LAYERS = { street: 'Street', photo: 'Satellite', hybrid: 'Hybrid' };
 
 let leaflet;
 /* Our own copy, handed back at once so other cards that bring Leaflet keep theirs. */
@@ -71,16 +76,22 @@ class PringCard extends HTMLElement {
 
 class PringMapCard extends PringCard {
   static getStubConfig() { return { height: 420 }; }
-  static getConfigForm() { return { schema: [{ name: 'title', selector: { text: {} } }, { name: 'height', selector: { number: { min: 200, max: 1200, step: 10, unit_of_measurement: 'px', mode: 'box' } } }, { name: 'people', selector: { text: { multiple: true } } }, { name: 'places', selector: { boolean: {} }, default: true }],
-    computeLabel: s => ({ title: 'Title', height: 'Height', people: 'Only these people (names)', places: 'Show places' })[s.name] }; }
+  static getConfigForm() { return { schema: [{ name: 'title', selector: { text: {} } }, { name: 'height', selector: { number: { min: 200, max: 1200, step: 10, unit_of_measurement: 'px', mode: 'box' } } }, { name: 'people', selector: { text: { multiple: true } } }, { name: 'layer', default: 'street', selector: { select: { mode: 'dropdown', options: Object.entries(LAYERS).map(([value, label]) => ({ value, label })) } } }, { name: 'follow', selector: { boolean: {} }, default: false }, { name: 'places', selector: { boolean: {} }, default: true }, { name: 'controls', selector: { boolean: {} }, default: true }],
+    computeLabel: s => ({ title: 'Title', height: 'Height', people: 'Only these people (names)', layer: 'Map to start with', follow: 'Keep everyone in view as they move', places: 'Show places', controls: 'Show the map buttons' })[s.name] }; }
+  setConfig(c) { if (c.layer && !LAYERS[c.layer]) throw new Error(`layer must be one of ${Object.keys(LAYERS).join(', ')}`); super.setConfig(c); }
   getCardSize() { return Math.ceil((this.config?.height || 420) / 50); }
   getGridOptions() { return { columns: 12, rows: 8, min_columns: 6, min_rows: 4 }; }
   build() {
-    this.map?.remove(); this.map = null; this.pins = {}; this.fitted = false;
-    this.box = h('ha-card', { header: this.config?.title }, this.top = h('.top'), this.el = h('.map', { style: { '--h': `${this.config?.height || 420}px` } }));
+    this.map?.remove(); this.map = null; this.pins = {}; this.fitted = false; this.tiles = null; this.layer = LAYERS[this.config?.layer] ? this.config.layer : 'street';
+    this.box = h('ha-card', { header: this.config?.title }, this.top = h('.top'), h('.frame', { style: { '--h': `${this.config?.height || 420}px` } }, this.el = h('.map'), this.config?.controls !== false && (this.tools = h('.tools', {},
+      h('button', { title: 'Show everyone', 'aria-label': 'Show everyone', onclick: () => this.fit() }, icon('fit-to-screen-outline')),
+      this.switcher = h('.layers', { role: 'group', 'aria-label': 'Kind of map' }, Object.entries(LAYERS).map(([k, t]) => h('button', { 'data-v': k, onclick: () => { this.layer = k; this.drawTiles(); } }, t)))))));
     this.shadowRoot.replaceChildren(h('style', {}, STYLE + `
-.map{flex:1;min-height:var(--h);z-index:0;isolation:isolate;background:var(--secondary-background-color);font:inherit}:host([data-grid]) .map{min-height:0}
-:host(.dark) .leaflet-tile-pane{filter:invert(1) hue-rotate(185deg) brightness(.92) contrast(.88) saturate(.55)}
+.frame{flex:1;min-height:var(--h);position:relative;display:flex}:host([data-grid]) .frame{min-height:0}
+.tools{position:absolute;z-index:1;right:10px;top:10px;display:grid;gap:8px;justify-items:end}.tools button{min-height:36px;padding:0 12px;background:var(--card-background-color,#fff);font-size:13px;font-weight:600}.tools>button{width:36px;padding:0;box-shadow:0 1px 5px #24305e66}
+.layers{display:flex;border-radius:99px;box-shadow:0 1px 5px #24305e66;background:var(--card-background-color,#fff)}.layers button{border-radius:99px}.layers button[aria-pressed=true]{background:var(--primary-color);color:var(--text-primary-color,#fff)}
+.leaflet-bottom{z-index:400}.map{flex:1;z-index:0;isolation:isolate;background:var(--secondary-background-color);font:inherit}
+:host(.dark) .map:not(.photo) .leaflet-tile-pane{filter:invert(1) hue-rotate(185deg) brightness(.92) contrast(.88) saturate(.55)}
 .pin{position:relative;width:38px;height:38px}.pin .dot{width:38px;height:38px;box-shadow:0 0 0 2px #fff,0 3px 8px 1px #24305e80}.under{position:absolute;inset:0}.pin>.dot{position:relative}
 .tag{position:absolute;top:41px;left:50%;transform:translateX(-50%);white-space:nowrap;background:var(--card-background-color,#fff);color:var(--primary-text-color);font-weight:600;font-size:13px;line-height:1.2;padding:2px 8px;border-radius:99px;box-shadow:0 1px 4px #24305e59}
 .count{position:absolute;top:-8px;left:-8px;min-width:16px;height:16px;line-height:16px;padding:0 2px;text-align:center;border-radius:99px;background:var(--sun);color:var(--on-sun);border:2px solid #fff;font-weight:700;font-size:12px;z-index:2}
@@ -90,7 +101,7 @@ class PringMapCard extends PringCard {
     loadLeaflet().then(([L, css]) => {
       if (!this.isConnected || this.map) return;
       this.L = L; this.shadowRoot.prepend(h('style', {}, css.replaceAll('url(images/', `url(${FILES}images/`)));
-      this.map = L.map(this.el, { zoomControl: true, maxZoom: 19, attributionControl: true }).setView([39.5, -98.35], 4); this.map.attributionControl.setPrefix(false);
+      this.map = L.map(this.el, { zoomControl: this.config?.controls !== false, maxZoom: 19, attributionControl: true }).setView([39.5, -98.35], 4); this.map.attributionControl.setPrefix(false);
       this.places = L.layerGroup().addTo(this.map); this.trips = L.layerGroup().addTo(this.map); this.map.on('zoomend', () => this.draw());
       new ResizeObserver(() => { this.map?.invalidateSize(); if (!this.fitted) this.fit(); }).observe(this.el); this.draw();
     }).catch(() => { this.fail = 'The map could not be loaded.'; this.draw(); });
@@ -101,15 +112,23 @@ class PringMapCard extends PringCard {
     const pts = this.people().filter(p => p.fix).map(p => [p.fix.lat, p.fix.lon]);
     if (!pts.length || !this.el.clientHeight) return; this.map.fitBounds(pts, { padding: [50, 60], maxZoom: 16 }); this.fitted = true;
   }
+  /* Someone went off the edge of the card. */
+  moved() { const b = this.map.getBounds().pad(-.05); return this.people().some(p => p.fix && !p.stale && !b.contains([p.fix.lat, p.fix.lon])); }
+  drawTiles() {
+    const s = this.servers?.[0]; if (!s || !this.map) return; const c = s.config, can = c.map_layers?.length > 1, k = can ? this.layer : 'street';
+    const url = `/api/pring/${s.id}/tiles/${k === 'street' ? '' : k + '/'}{z}/{x}/{y}.png?key=${encodeURIComponent(s.key)}`, credit = [k !== 'photo' && (c.tile_attribution || '© OpenStreetMap contributors'), k !== 'street' && c.photo_attribution].filter(Boolean).join(' | ');
+    if (this.switcher) { this.switcher.style.display = can ? '' : 'none'; for (const b of this.switcher.children) b.setAttribute('aria-pressed', b.dataset.v === k); }
+    if (this.tiles?.url === url && this.tiles.credit === credit) return;
+    this.tiles?.remove(); this.el.classList.toggle('photo', k !== 'street');
+    this.tiles = Object.assign(this.L.tileLayer(url, { maxZoom: 19, attribution: credit }), { url, credit }).addTo(this.map);
+  }
   card(p) { return h('.who', {}, this.face(p), h('div', {}, h('strong', {}, p.name), h('small', {}, this.where(p) + (p.battery != null ? `. Battery ${p.battery}%` : '')), this.buttons(p))); }
   draw() {
     if (!this.box) return; const note = this.problem();
     this.top.replaceChildren(...this.alarms(), ...(note ? [h('.note', {}, note)] : [])); if (!this.map || !this.servers) return;
     const L = this.L, s0 = this.servers[0], help = new Set(this.servers.flatMap(s => s.sos.map(a => `${s.id}/${a.user_id}`)));
-    if (s0 && !this.tiles) this.tiles = L.tileLayer(`/api/pring/${s0.id}/tiles/{z}/{x}/{y}.png?key=${encodeURIComponent(s0.key)}`, { maxZoom: 19, attribution: s0.config.tile_attribution || '© OpenStreetMap contributors' });
-    if (s0 && this.key !== s0.key) { this.key = s0.key; this.tiles.setUrl(`/api/pring/${s0.id}/tiles/{z}/{x}/{y}.png?key=${encodeURIComponent(s0.key)}`); }
-    if (this.tiles && !this.map.hasLayer(this.tiles)) this.tiles.addTo(this.map);
-    if (!this.fitted) this.fit();
+    if (s0) this.drawTiles();
+    if (!this.fitted || (this.config?.follow && this.moved())) this.fit();
     /* Same rule as in Pring: everyone at their true spot, and people who would cover each other share one stack. */
     const id = p => `${p.server.id}/${p.id}`, groups = [];
     for (const p of this.people().filter(p => p.fix).sort((a, b) => help.has(id(b)) - help.has(id(a)))) {
@@ -130,7 +149,7 @@ class PringMapCard extends PringCard {
     if (this.config?.places !== false) for (const p of this.servers.flatMap(s => s.places)) {
       const near = groups.some(g => g.px.distanceTo(this.map.latLngToLayerPoint([p.lat, p.lon])) < 30);
       L.circle([p.lat, p.lon], { radius: p.radius, color: '#1B7F4C', weight: 2, fillColor: '#4CC38A', fillOpacity: .18, interactive: false }).addTo(this.places);
-      spot([p.lat, p.lon], h('.place' + (near ? '.lift' : ''), { title: p.name }, icon(PLACE_ICONS[p.icon] || 'map-marker'))).addTo(this.places);
+      spot([p.lat, p.lon], h('.place' + (near ? '.lift' : ''), { title: p.name }, icon(placeIcon(p)))).addTo(this.places);
     }
     for (const p of this.people()) if (p.trip?.lat != null && p.fix) {
       L.polyline([[p.fix.lat, p.fix.lon], [p.trip.lat, p.trip.lon]], { color: p.color, weight: 3, dashArray: '2 8', interactive: false }).addTo(this.trips);

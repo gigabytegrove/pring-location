@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
-from . import VERSION, access, backup, settings
+from . import VERSION, access, backup, maps, settings
 from .db import AVATARS, CATEGORIES, COLORS, DB, MARKERS, check_password, digest, guess_category, guess_icon, hash_password, now_ms, words_of
 from .events import movement
 from .hub import Client, Hub
@@ -59,9 +59,9 @@ def cleanup():
     db.run("DELETE FROM browsers WHERE last_used < ?", now - 365 * DAY)
     db.run("DELETE FROM access_log WHERE ts < ? OR id <= (SELECT MAX(id) FROM access_log) - 5000", now - 90 * DAY)
     old = time.time() - settings.TILE_CACHE_DAYS * 2 * 86400
-    for f in (settings.DATA_DIR / "tiles").glob("*/*/*"):
+    for f in (settings.DATA_DIR / "tiles").rglob("*"):
         with suppress(OSError):
-            if f.stat().st_mtime < old:
+            if f.is_file() and f.stat().st_mtime < old:
                 f.unlink()
 
 
@@ -78,6 +78,7 @@ def minute():
     """Once a minute: people who didn't arrive, trips that went nowhere, phones that went silent, and the nightly backup."""
     cfg, now = db.config(), now_ms()
     check_routines()
+    note_stops()
     for t in db.all("SELECT * FROM trips WHERE ended IS NULL"):
         if now > max(t["eta"] or 0, t["seen"]) + 2 * 3_600_000 or now - t["started"] > DAY:
             end_trip(t, "forgotten")
@@ -137,12 +138,14 @@ async def explain(request: Request, e: RequestValidationError):
 @app.middleware("http")
 async def headers(request: Request, call_next):
     r = await call_next(request)
+    frames = await asyncio.to_thread(frame_origins) if request.url.path in ("/", "/manage") else []
     r.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
-        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors " + (" ".join(frames) or "'none'"))
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
-    r.headers["X-Frame-Options"] = "DENY"
+    if not frames:
+        r.headers["X-Frame-Options"] = "DENY"
     r.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     r.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     r.headers["Permissions-Policy"] = "camera=(), microphone=(), payment=(), usb=()"
@@ -205,6 +208,13 @@ def signed_in(request: Request) -> Who:
 
 def admin(who: Who = Depends(signed_in)) -> Who:
     if not who.admin:
+        raise HTTPException(403, "Only an admin signed in with a password can do this")
+    return who
+
+
+def manager(who: Who = Depends(signed_in)) -> Who:
+    """An admin, or the Home Assistant an admin connected."""
+    if not who.admin and who.kind != "ha":
         raise HTTPException(403, "Only an admin signed in with a password can do this")
     return who
 
@@ -412,8 +422,13 @@ def active_sos(viewer: int | None = None) -> list[dict]:
     return [sos_state(r, viewer) for r in db.all("SELECT * FROM sos WHERE ended IS NULL ORDER BY started") if r["user_id"] in seen]
 
 
+def map_sources() -> dict:
+    return maps.sources(db.one("SELECT value FROM kv WHERE key='maps'"))
+
+
 def public_config(cfg: Config) -> dict:
-    return cfg.model_dump() | {"tile_attribution": settings.TILE_ATTRIBUTION, "app_name": settings.APP_NAME,
+    src = map_sources()
+    return cfg.model_dump() | {"tile_attribution": src["street_credit"], "photo_attribution": src["photo_credit"], "map_layers": list(maps.LAYERS), "app_name": settings.APP_NAME,
                                "public_url": public_url() or None,
                                "place_search": settings.GEOCODER_URL.lower() != "off", "suggest": "off" not in (settings.GEOCODER_URL.lower(), settings.SUGGEST_URL.lower())}
 
@@ -483,6 +498,82 @@ PREFS = ("places", *dict.fromkeys(PREF_FOR.values()))
 GROWN_UPS = ("missing", "there", "speed")  # not shown to children or friends
 
 
+def hears(viewer: dict, target: int, topic: str) -> bool:
+    """Trips, check-ins, batteries and so on: allowed by an admin, and not turned off by the person themselves."""
+    t = told(target, viewer["id"], topic)
+    return t != 0 and bool(json.loads(viewer["prefs"]).get(topic, viewer["role"] == "family" if t is None else True))
+
+
+TOPICS = ("trips", "checkins", "battery", "quiet", "routines", "speed")
+GROWN_TOPICS = ("routines", "speed")
+
+
+@app.get("/api/people/{uid}/told")
+def who_is_told(uid: int, who: Who = Depends(manager)):
+    """Everything others can hear about this person, and who hears it right now."""
+    need_person(uid)
+    others = [u for u in db.all("SELECT id,name,role,child,prefs FROM users WHERE id<>? ORDER BY id", uid) if uid in visible(u["id"])]
+    family = not is_friend(uid)
+    rows = db.all("SELECT DISTINCT place_id FROM told WHERE target=? AND place_id>0", uid)
+    own, out = {r["place_id"] for r in rows}, []
+    off = lambda topic: [u["id"] for u in others if json.loads(u["prefs"]).get(topic) is False]
+    plain = lambda u: {"id": u["id"], "role": u["role"], "prefs": "{}"}  # the choice itself; "muted" says who switched the whole kind off
+
+    def arrivals(pid):
+        a = {u["id"]: place_alerts(plain(u), uid, pid) for u in others}
+        return {k: [i for i, x in a.items() if x[k]] for k in PLACE_EVENTS}
+    for p in sorted(places(), key=lambda p: p.category != "home"):
+        if not p.alerts:
+            continue
+        see = [u["id"] for u in others if u["role"] == "family" or p.friends]
+        a = arrivals(p.id)
+        out.append({"topic": "place", "place_id": p.id, "name": p.name, "icon": p.icon, "category": p.category, "always": p.category == "home" and family,
+                    "own": p.id in own, "can": see, "muted": [] if p.category == "home" and family else off("places")} | {k: [i for i in v if i in see] for k, v in a.items()})
+    usual = {u["id"]: u["role"] == "family" and family for u in others}
+    everywhere = {k: [u["id"] for u in others if (usual[u["id"]] if (t := told(uid, u["id"], k)) is None else t)] for k in PLACE_EVENTS}
+    out.insert(1 if out and out[0]["always"] else 0, {"topic": "place", "place_id": 0, "name": None, "always": False, "own": True, "can": [u["id"] for u in others], "muted": off("places")} | everywhere)
+    for t in TOPICS:
+        if t in GROWN_TOPICS and not family:
+            continue
+        can = [u for u in others if t not in GROWN_TOPICS or (u["role"] == "family" and not u["child"])]
+        out.append({"topic": t, "place_id": 0, "always": False, "own": True, "can": [u["id"] for u in can], "muted": off(t), "who": [u["id"] for u in can if hears(plain(u), uid, t)]})
+    return {"id": uid, "people": [{"id": u["id"], "name": u["name"]} for u in others], "topics": out,
+            "markers": [p.name for p in places() if not p.alerts]}
+
+
+class Told(BaseModel):
+    topic: str = Field(pattern="^(place|" + "|".join(TOPICS) + ")$")
+    place_id: int = Field(0, ge=0)
+    arrive: list[int] | None = Field(None, max_length=500)
+    leave: list[int] | None = Field(None, max_length=500)
+    who: list[int] | None = Field(None, max_length=500)
+    same: bool = False  # this place follows "every other place" again
+
+
+@app.put("/api/people/{uid}/told")
+def set_told(uid: int, b: Told, who: Who = Depends(manager)):
+    """Exactly these people hear about it from now on."""
+    now = {(t["topic"], t["place_id"]): t for t in who_is_told(uid, who)["topics"]}.get((b.topic, b.place_id))
+    if not now:
+        raise HTTPException(404, "There are no alerts for that")
+    if now["always"]:
+        raise HTTPException(409, "Coming home and leaving home is always told within the family")
+    with db.tx():
+        if b.same:
+            db.run("DELETE FROM told WHERE target=? AND place_id=? AND place_id>0", uid, b.place_id)
+            db.run("DELETE FROM watches WHERE target=? AND place_id=?", uid, b.place_id)
+            return {"ok": True}
+        for topic, chosen in ((("arrive", b.arrive), ("leave", b.leave)) if b.topic == "place" else ((b.topic, b.who),)):
+            if chosen is None:
+                continue
+            for v in now["can"]:
+                on = int(v in chosen)
+                db.run("INSERT OR REPLACE INTO told VALUES(?,?,?,?,?)", uid, v, topic, b.place_id, on)
+                if on and b.place_id and v not in now[topic]:  # they had said no to this one themselves: what an admin turns on here is on
+                    db.run(f"UPDATE watches SET {topic}=1 WHERE viewer=? AND target=? AND place_id=?", v, uid, b.place_id)
+    return {"ok": True}
+
+
 def is_home(place_id: int | None) -> bool:
     return db.one("SELECT 1 FROM places WHERE id=? AND category='home'", place_id) is not None
 
@@ -496,7 +587,18 @@ def place_alerts(viewer: dict, target: int, place_id: int) -> dict:
     if not json.loads(viewer["prefs"]).get("places", True):
         return {"arrive": 0, "leave": 0}
     usual = int(viewer["role"] == "family" and not is_friend(target))
-    return db.one("SELECT arrive,leave FROM watches WHERE viewer=? AND target=? AND place_id=?", viewer["id"], target, place_id) or {"arrive": usual, "leave": usual}
+    own = db.one("SELECT arrive,leave FROM watches WHERE viewer=? AND target=? AND place_id=?", viewer["id"], target, place_id)
+    out = {}
+    for k in PLACE_EVENTS:
+        t = told(target, viewer["id"], k, place_id)
+        out[k] = 0 if t == 0 else own[k] if own else usual if t is None else 1
+    return out
+
+
+def told(target: int, viewer: int, topic: str, place_id: int = 0) -> int | None:
+    """An admin's choice: this place's own, or else the one for everywhere. None: they never made one."""
+    r = db.one("SELECT allow FROM told WHERE target=? AND viewer=? AND topic=? AND place_id IN (0,?) ORDER BY place_id DESC LIMIT 1", target, viewer, topic, place_id)
+    return r and r["allow"]
 
 
 def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: str | None = None, note: str | None = None):
@@ -512,7 +614,7 @@ def happened(uid: int, kind: str, ts: int, place_id: int | None = None, value: s
         if kind in PLACE_EVENTS:
             wants = bool(place_alerts(u, uid, place_id)[kind])
         else:
-            wants = kind in PREF_FOR and json.loads(u["prefs"]).get(PREF_FOR[kind], u["role"] == "family")
+            wants = kind in PREF_FOR and hears(u, uid, PREF_FOR[kind])
             if wants and kind in ("trip_end", "there") and place_id and place_alerts(u, uid, place_id)["arrive"]:
                 wants = False  # the arrival alert already says so
         if wants and uid in visible(u["id"]) and (shown := may_know(e, u["id"])):
@@ -682,7 +784,7 @@ def phone_sync(uid: int) -> dict:
     if is_friend(uid):
         cfg["driving_reports"] = False  # their phone doesn't even collect them
     return {"config": cfg, "sos": active_sos(uid), "app": app,
-            "notices": [n for e in waiting if (n := waiting_notice(e, uid))], "contacts": help_contacts(uid),
+            "notices": [n for e in waiting if (n := waiting_notice(e, uid))], "contacts": help_contacts(uid), "suggestions": open_suggestions(uid, undelivered=True),
             "messages": db.all("""SELECT m.id,m.ts,m.from_user,m.from_name,m.to_user,m.text FROM message_receipts r JOIN messages m ON m.id=r.message_id
                                   WHERE r.user_id=? AND r.delivered IS NULL AND m.ts>? ORDER BY m.id LIMIT 20""", uid, now_ms() - DAY),
             "pings": db.all("SELECT id,from_name,created,loud,message FROM pings WHERE to_user=? AND delivered IS NULL AND created>?",
@@ -1325,13 +1427,14 @@ class PersonIn(BaseModel):
     speed_limit: float | None = Field(None, ge=0, le=100)  # m/s; 0 turns it off, left out = no change
     sees: list[int] | None = Field(None, max_length=500)     # exactly who this person may see; left out = no change
     seen_by: list[int] | None = Field(None, max_length=500)  # exactly who may see this person
+    suggest: bool | None = None  # suggest new places to them? left out = no change
 
 
 @app.get("/api/people")
 def people(who: Who = Depends(admin)):
-    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,speed_limit,pw_hash IS NOT NULL AS can_sign_in, totp IS NOT NULL AS two_step FROM users ORDER BY id")
+    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,speed_limit,pw_hash IS NOT NULL AS can_sign_in, totp IS NOT NULL AS two_step, suggest FROM users ORDER BY id")
     sees = {r["id"]: visible(r["id"]) - {r["id"]} for r in rows}
-    return [r | {"sees": sorted(sees[r["id"]]), "seen_by": [v for v in sees if r["id"] in sees[v]], "device": device(r["id"])} for r in rows]
+    return [r | {"suggest": gets_suggestions(r), "sees": sorted(sees[r["id"]]), "seen_by": [v for v in sees if r["id"] in sees[v]], "device": device(r["id"])} for r in rows]
 
 
 def link(viewer: dict, target: dict, allow: bool):
@@ -1348,6 +1451,8 @@ def set_circle(uid: int, b: PersonIn, was: dict, inviter: int | None = None):
     db.run("UPDATE users SET role=?, child=? WHERE id=?", role, child, uid)
     if b.number is not None:
         db.run("UPDATE users SET number=? WHERE id=?", b.number.strip(), uid)
+    if b.suggest is not None:
+        db.run("UPDATE users SET suggest=? WHERE id=?", b.suggest, uid)
     if b.speed_limit is not None:
         db.run("UPDATE users SET speed_limit=? WHERE id=?", b.speed_limit or None, uid)
     if role == "friend":  # speed and driving are family business
@@ -1566,8 +1671,25 @@ def server_status(request: Request, who: Who = Depends(admin)):
     apk = settings.APK_PATH
     r = db.one("SELECT COUNT(*) n, MIN(ts) oldest FROM points")
     return {"version": VERSION, "positions": r["n"], "oldest": r["oldest"], "database_bytes": size(settings.DATA_DIR, "pring.db*"),
-            "map_bytes": size(settings.DATA_DIR / "tiles", "*/*/*"), "apk_built": int(apk.stat().st_mtime * 1000) if apk.is_file() else None,
+            "map_bytes": size(settings.DATA_DIR / "tiles", "**/*.*"), "apk_built": int(apk.stat().st_mtime * 1000) if apk.is_file() else None,
             "public_url": public_url() or None, "app": apk_info(), "untrusted_proxy": proxy_hint(request), "proxies": proxies()}
+
+
+def frame_origins() -> list[str]:
+    """The addresses of connected Home Assistants. Only those may show Pring inside their own page."""
+    return sorted({o for r in db.all("SELECT k.value FROM kv k JOIN tokens t ON k.key='frame:' || t.hash WHERE t.kind='ha'") for o in json.loads(r["value"])})
+
+
+class Frame(BaseModel):
+    origins: list[Annotated[str, Field(pattern=r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$", max_length=200)]] = Field(max_length=5)
+
+
+@app.put("/api/ha/frame")
+def set_frame(b: Frame, who: Who = Depends(signed_in)):
+    if who.kind != "ha":
+        raise HTTPException(403, "Only Home Assistant can do this")
+    db.run("INSERT OR REPLACE INTO kv VALUES(?,?)", f"frame:{who.token}", json.dumps(b.origins))
+    return {"url": public_url() or None}
 
 
 @app.get("/api/ha/connections")
@@ -1794,10 +1916,12 @@ def search_result(x: dict) -> dict:
 
 
 def need_place(pid: int, who: Who):
-    """Admins may change any place, everyone else only the ones they added."""
+    """Admins and Home Assistant may change any place, everyone else only the ones they added."""
     p = db.one("SELECT owner FROM places WHERE id=?", pid)
     if not p:
         raise HTTPException(404, "No such place")
+    if who.kind == "ha":
+        return
     if who.friend or (not who.admin and (p["owner"] != who.user_id or (is_home(pid) and not need_person(who.user_id)["admin"]))):
         raise HTTPException(403, "Only an admin or the person who added this place can change it")
 
@@ -1811,19 +1935,101 @@ def pick_category(b: PlaceIn, who: Who, pid: int | None = None) -> str:
     if pid and is_home(pid) and b.category != "home":
         raise HTTPException(409, "The family needs a Home. Make another place Home first, then this one can change.")
     if b.category == "home" and not (pid and is_home(pid)):
-        if not who.admin:
+        if not who.admin and who.kind != "ha":
             raise HTTPException(403, "Only an admin can choose the family's Home")
         db.run("UPDATE places SET category='family' WHERE category='home' AND id IS NOT ?", pid)
     return b.category
 
 
 def places_changed():
+    for g in db.all("SELECT id,lat,lon FROM suggestions WHERE answer IS NULL"):  # somebody named that spot meanwhile
+        if any(distance_m(g["lat"], g["lon"], p.lat, p.lon) <= p.radius + SAME_SPOT_M / 2 for p in places()):
+            db.run("UPDATE suggestions SET answer='made' WHERE id=?", g["id"])
     rebuild_presence()
     push_state()
 
 
+# ---------------------------------------------------------------- "You've been here a few times"
+
+SAME_SPOT_M = 120
+LONG_STOP_MS = 600_000
+
+
+def gets_suggestions(u: dict) -> bool:
+    return bool(u["role"] == "family" and (u["suggest"] if u["suggest"] is not None else not u["child"]))
+
+
+def note_stops():
+    """Once a minute: remembers longer stops at spots without a name, and suggests a place once someone keeps coming back."""
+    first = not flag("stops_filled")
+    pl, cfg, now = places(), db.config(), now_ms()
+    for u in db.all("SELECT id,role,child,suggest FROM users"):
+        if not gets_suggestions(u):
+            continue
+        if first:  # what they did before this version counts too
+            for s in timeline(load_fixes(u["id"], now - cfg.retention_days * DAY, now, cfg.max_accuracy_m), pl, cfg.stay_radius_m, LONG_STOP_MS):
+                if s["kind"] == "stay" and not s["place_id"]:
+                    db.run("INSERT OR IGNORE INTO stops VALUES(?,?,?,?)", u["id"], s["start"], s["lat"], s["lon"])
+        r = db.one("SELECT state FROM presence WHERE user_id=?", u["id"])
+        s = json.loads(r["state"]).get("spot") if r else None
+        if not s or s["place_id"] or s["end"] - s["start"] < LONG_STOP_MS or now - s["end"] > 1_800_000:
+            continue
+        if db.run("INSERT OR IGNORE INTO stops VALUES(?,?,?,?)", u["id"], s["start"], s["lat"], s["lon"]).rowcount or first:
+            suggest(u["id"], s, cfg.suggest_visits)
+    if first:
+        db.run("INSERT OR REPLACE INTO kv VALUES('stops_filled','1')")
+
+
+def suggest(uid: int, spot: dict, visits: int):
+    near = lambda x: distance_m(x["lat"], x["lon"], spot["lat"], spot["lon"]) <= SAME_SPOT_M
+    been = [x["start"] for x in db.all("SELECT * FROM stops WHERE user_id=?", uid) if near(x)]
+    if len(been) < visits or len({time.strftime("%Y-%m-%d", time.localtime(t / 1000)) for t in been}) < 2:
+        return
+    if any(near(x) for x in db.all("SELECT lat,lon FROM suggestions WHERE user_id=?", uid)):
+        return  # asked once, whatever they answered
+    if any(distance_m(p.lat, p.lon, spot["lat"], spot["lon"]) <= p.radius + SAME_SPOT_M / 2 for p in places()):
+        return
+    db.run("INSERT INTO suggestions(user_id,ts,lat,lon,visits) VALUES(?,?,?,?,?)", uid, now_ms(), spot["lat"], spot["lon"], len(been))
+    g = open_suggestions(uid)[-1]
+    hub.show(uid, {"type": "suggest", "suggestion": g})
+    hub.show(None, {"type": "suggest", "suggestion": g})
+
+
+def open_suggestions(uid: int | None, undelivered=False) -> list[dict]:
+    """None: everyone's, for Home Assistant."""
+    out = db.all(f"""SELECT s.id,s.user_id,u.name,s.ts,s.lat,s.lon,s.visits FROM suggestions s JOIN users u ON u.id=s.user_id
+                     WHERE s.answer IS NULL {'AND s.delivered IS NULL' if undelivered else ''} AND (? IS NULL OR s.user_id=?) ORDER BY s.id""", uid, uid)
+    for g in out:
+        a = db.one("SELECT address FROM addresses WHERE cell=?", cell(g["lat"], g["lon"]))
+        g["address"] = a["address"] if a else None
+    return out
+
+
+@app.get("/api/suggestions")
+def suggestions_list(who: Who = Depends(signed_in)):
+    return open_suggestions(who.user_id)
+
+
+class Answer(BaseModel):
+    answer: str = Field(pattern="^(no|seen)$")
+
+
+@app.post("/api/suggestions/{gid}")
+def answer_suggestion(gid: int, b: Answer, who: Who = Depends(signed_in)):
+    """no: don't suggest this spot again. seen: the phone has shown it."""
+    r = db.one("SELECT user_id FROM suggestions WHERE id=?", gid)
+    if not r or not (who.kind == "ha" or r["user_id"] == who.user_id):
+        raise HTTPException(404, "No such suggestion")
+    if b.answer == "no":
+        db.run("UPDATE suggestions SET answer='no' WHERE id=? AND answer IS NULL", gid)
+        hub.show(r["user_id"], {"type": "suggest", "suggestion": None})
+    else:
+        db.run("UPDATE suggestions SET delivered=? WHERE id=? AND delivered IS NULL", now_ms(), gid)
+    return {"ok": True}
+
+
 @app.post("/api/places")
-def add_place(b: PlaceIn, who: Who = Depends(person)):
+def add_place(b: PlaceIn, who: Who = Depends(signed_in)):
     if who.friend:
         raise HTTPException(403, "Only family can add places")
     category = pick_category(b, who)
@@ -1837,7 +2043,7 @@ def add_place(b: PlaceIn, who: Who = Depends(person)):
 
 
 @app.put("/api/places/{pid}")
-def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
+def edit_place(pid: int, b: PlaceIn, who: Who = Depends(signed_in)):
     need_place(pid, who)
     if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon), friends=?, category=?, alerts=COALESCE(?,alerts) WHERE id=?",
                   b.name.strip(), b.lat, b.lon, b.radius, b.icon, b.friends, pick_category(b, who, pid), 1 if b.category == "home" else b.alerts, pid).rowcount:
@@ -1847,7 +2053,7 @@ def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
 
 
 @app.delete("/api/places/{pid}")
-def delete_place(pid: int, who: Who = Depends(person)):
+def delete_place(pid: int, who: Who = Depends(signed_in)):
     need_place(pid, who)
     if is_home(pid):
         raise HTTPException(409, "Home can't be deleted. Make another place Home first.")
@@ -2047,9 +2253,9 @@ async def ws(sock: WebSocket):
             # Phones only need commands; positions would just wake their radio.
             if view and msg["type"] in ("ping", "ping_stop", "notice", "update"):
                 continue  # the phone's command socket handles ringing
-            if not view and msg["type"] not in ("ping", "ping_stop", "sos", "state", "notice", "update", "message", "alive"):
+            if not view and msg["type"] not in ("ping", "ping_stop", "sos", "state", "notice", "update", "message", "alive", "suggest"):
                 continue
-            if not view and msg["type"] in ("state", "update"):
+            if not view and msg["type"] in ("state", "update", "suggest"):
                 for m in await asyncio.to_thread(phone_messages, who.user_id):
                     await sock.send_json(m)
                 continue
@@ -2434,6 +2640,9 @@ def my_alerts(who: Who = Depends(person)):
     me = {"id": who.user_id, "role": u["role"], "prefs": "{}"}  # the choices, even while all of them are switched off
     return {"watches": [w for t in sorted(visible(who.user_id) - {who.user_id}) for p in places_for(who.user_id)
                         if (w := {"target": t, "place_id": p.id} | place_alerts(me, t, p.id))["arrive"] or w["leave"]],
+            # What an admin turned off for this person can't be turned on here.
+            "closed": [{"target": t, "place_id": p.id} | c for t in sorted(visible(who.user_id) - {who.user_id}) for p in places_for(who.user_id) if p.alerts and not is_home(p.id)
+                       if any((c := {k: told(t, who.user_id, k, p.id) == 0 for k in PLACE_EVENTS}).values())],
             "prefs": dict.fromkeys(PREFS, usual) | json.loads(u["prefs"]), "number": u["number"]}
 
 
@@ -2552,34 +2761,57 @@ def unlock(b: Unlock, request: Request, who: Who = Depends(phone)):
 
 # ---------------------------------------------------------------- map tiles
 
-tile_gate = asyncio.Semaphore(4)
 
 
 @app.get("/tiles/{z}/{x}/{y}.png")
 async def tile(z: int, x: int, y: int, request: Request, who: Who = Depends(signed_in)):
-    """Fetched and cached here, so the map provider sees your server, never your family's phones."""
-    if not (0 <= z <= 19 and 0 <= x < 2**z and 0 <= y < 2**z):
+    return await layer_tile("street", z, x, y, request, who)
+
+
+@app.get("/tiles/{layer}/{z}/{x}/{y}.png")
+async def layer_tile(layer: str, z: int, x: int, y: int, request: Request, who: Who = Depends(signed_in)):
+    """street, photo or hybrid. The map providers see your server, never your family's phones."""
+    if layer not in maps.LAYERS or not (0 <= z <= 19 and 0 <= x < 2**z and 0 <= y < 2**z):
         raise HTTPException(404)
-    f = settings.DATA_DIR / "tiles" / str(z) / str(x) / f"{y}.png"
-    hdr = {"Cache-Control": "private, max-age=604800"}
-    fresh = f.is_file() and time.time() - f.stat().st_mtime < settings.TILE_CACHE_DAYS * 86400
-    if not fresh:
-        url = settings.TILE_URL.replace("{z}", str(z)).replace("{x}", str(x)).replace("{y}", str(y))
-        try:
-            async with tile_gate:
-                r = await request.app.state.http.get(url)
-            r.raise_for_status()
-            if not r.headers.get("content-type", "").startswith("image/"):
-                raise httpx.HTTPError("The tile server did not return an image")
-            f.parent.mkdir(parents=True, exist_ok=True)
-            tmp = f.with_suffix("." + secrets.token_hex(4))
-            tmp.write_bytes(r.content)
-            tmp.replace(f)
-        except (httpx.HTTPError, OSError) as e:
-            log.warning("Map tile %s/%s/%s failed: %s", z, x, y, e)
-            if not f.is_file():
-                raise HTTPException(502, "The map provider did not answer")
-    return FileResponse(f, media_type="image/png", headers=hdr)
+    try:
+        body, kind, good = await maps.square(request.app.state.http, await asyncio.to_thread(map_sources), layer, z, x, y)
+    except (maps.NoPicture, OSError):
+        raise HTTPException(502, "The map provider did not answer")
+    return Response(body, media_type=kind, headers={"Cache-Control": f"private, max-age={604800 if good else 60}", "X-Tile": "final" if good else "draft"})
+
+
+class MapsIn(BaseModel):
+    street: str = Field("", max_length=400)         # empty = the usual one
+    street_credit: str = Field("", max_length=200)
+    photo: str = Field("", max_length=400)
+    photo_credit: str = Field("", max_length=200)
+
+
+@app.get("/api/maps")
+def get_maps(who: Who = Depends(admin)):
+    own = db.one("SELECT value FROM kv WHERE key='maps'")
+    return {"own": json.loads(own["value"]) if own else {}, "now": map_sources()}
+
+
+@app.put("/api/maps")
+async def set_maps(b: MapsIn, request: Request, who: Who = Depends(admin)):
+    """Tried first with one square, so a typing mistake can't leave everyone with an empty map."""
+    own = {k: v.strip() for k, v in b.model_dump().items() if v.strip()}
+    try:
+        for k in ("street", "photo"):
+            if own.get(k) and own[k] != maps.USGS:
+                own[k] = maps.check_url(own[k])
+                await maps.fetch(request.app.state.http, own[k].replace("{z}", "12").replace("{x}", "1088").replace("{y}", "1639"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except maps.NoPicture as e:
+        raise HTTPException(400, f"That address didn't return a map picture ({e}). Nothing was changed.")
+
+    def save():
+        db.run("INSERT OR REPLACE INTO kv VALUES('maps',?)", json.dumps(own)) if own else db.run("DELETE FROM kv WHERE key='maps'")
+        push_state()
+    await asyncio.to_thread(save)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- pages

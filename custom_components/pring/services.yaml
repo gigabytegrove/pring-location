@@ -29,3 +29,135 @@ send_message:
       required: true
       selector:
         text:
+who_is_told:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: pring
+set_alerts:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: pring
+    about:
+      default: arrivals
+      selector:
+        select:
+          translation_key: about
+          options:
+            - arrivals
+            - trips
+            - checkins
+            - battery
+            - quiet
+            - routines
+            - speed
+    place:
+      selector:
+        text:
+    when:
+      default: both
+      selector:
+        select:
+          translation_key: when
+          options:
+            - both
+            - arrives
+            - leaves
+    tell:
+      selector:
+        device:
+          integration: pring
+          multiple: true
+add_place:
+  fields:
+    name:
+      required: true
+      selector:
+        text:
+    location:
+      required: true
+      selector:
+        location:
+          radius: true
+    category:
+      selector:
+        select:
+          translation_key: category
+          options:
+            - home
+            - family
+            - health
+            - school
+            - work
+            - store
+            - food
+            - fitness
+            - outdoors
+            - worship
+            - services
+            - travel
+            - fun
+            - other
+    alerts:
+      selector:
+        boolean:
+    friends:
+      selector:
+        boolean:
+update_place:
+  fields:
+    place:
+      required: true
+      selector:
+        text:
+    name:
+      selector:
+        text:
+    location:
+      selector:
+        location:
+          radius: true
+    category:
+      selector:
+        select:
+          translation_key: category
+          options:
+            - home
+            - family
+            - health
+            - school
+            - work
+            - store
+            - food
+            - fitness
+            - outdoors
+            - worship
+            - services
+            - travel
+            - fun
+            - other
+    alerts:
+      selector:
+        boolean:
+    friends:
+      selector:
+        boolean:
+remove_place:
+  fields:
+    place:
+      required: true
+      selector:
+        text:
+dismiss_suggestion:
+  fields:
+    suggestion:
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box

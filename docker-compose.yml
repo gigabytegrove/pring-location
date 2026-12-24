@@ -15,6 +15,7 @@ services:
       PRING_TILE_URL: "${PRING_TILE_URL:-https://tile.openstreetmap.org/{z}/{x}/{y}.png}"
       PRING_TILE_ATTRIBUTION: "${PRING_TILE_ATTRIBUTION:-© OpenStreetMap contributors}"
       PRING_GEOCODER_URL: "${PRING_GEOCODER_URL:-https://nominatim.openstreetmap.org}"
+      PRING_PHOTO_URL: "${PRING_PHOTO_URL:-}"
       PRING_SUGGEST_URL: "${PRING_SUGGEST_URL:-}"
       PRING_TILE_CACHE_DAYS: "${PRING_TILE_CACHE_DAYS:-30}"
     volumes:

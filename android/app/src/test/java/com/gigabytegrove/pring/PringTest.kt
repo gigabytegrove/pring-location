@@ -228,10 +228,30 @@ class PringTest {
     @Test fun mapSquaresAreKeptAndEnlarged() {
         val t = Tiles(app); t.clear()
         val png = java.io.ByteArrayOutputStream().also { Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        assertArrayEquals(png, t.get(10, 300, 400, true) { png })
+        assertArrayEquals(png, t.get(10, 300, 400, true) { png to false })
         assertArrayEquals(png, t.get(10, 300, 400, false) { fail("already on the phone"); null })
         assertNotNull(t.get(12, 1201, 1602, false) { null })
         assertNull(t.get(12, 5, 5, false) { null })
+        // Photos live beside the streets, and a stand-in isn't kept.
+        val asked = ArrayList<String>()
+        repeat(2) { assertArrayEquals(png, t.get(10, 300, 400, true, "photo/") { p -> asked += p; png to (asked.size == 1) }) }
+        assertArrayEquals(png, t.get(10, 300, 400, true, "photo/") { fail("already on the phone"); null })
+        assertEquals(listOf("photo/10/300/400", "photo/10/300/400"), asked)
+        assertNull(t.get(10, 300, 400, false, "hybrid/") { null })
+    }
+
+    @Test fun suggestsAPlaceOnce() {
+        val nm = shadowOf(app.getSystemService(NotificationManager::class.java))
+        val sync = syncBody().put("suggestions", JSONArray("""[{"id":4,"user_id":2,"name":"Sam","lat":40.0,"lon":-75.0,"visits":3,"address":"12 Elm St"}]"""))
+        Engine.handler.post { Engine.sync(sync) }; settle()
+        val n = nm.getNotification("4", 12)
+        assertEquals("You've been here 3 times", shadowOf(n).contentTitle); assertEquals("Create a place for it in Pring?", shadowOf(n).contentText)
+        assertEquals(4L, shadowOf(n.contentIntent).savedIntent.getLongExtra("suggest", 0))
+        assertEquals("seen", seen.last { it.first == "/api/suggestions/4" }.second.getString("answer"))
+        n.actions[1].actionIntent.send(); shadowOf(Looper.getMainLooper()).idle(); settle()
+        assertEquals("no", seen.last { it.first == "/api/suggestions/4" }.second.getString("answer")); assertNull(nm.getNotification("4", 12))
+        Engine.handler.post { Engine.sync(sync) }; settle()
+        assertNull("only once", nm.getNotification("4", 12))
     }
 
     @Test fun updatesWaitForAGoodMoment() {

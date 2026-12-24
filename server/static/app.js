@@ -51,6 +51,7 @@ function h(tag, props = {}, ...kids) {
 }
 const COLORS = ['#1769C7', '#D6452F', '#1B7F4C', '#C2347A', '#A35200', '#6A4BC4', '#0E7C86', '#8A5A2B'];
 const ICONS = {
+  layers: '<path d="M12 3.5l9 5-9 5-9-5zM3.5 13l8.5 4.7 8.5-4.7M3.5 17l8.5 4.7 8.5-4.7"/>',
   chat: '<path d="M4 5h16v11H11l-5 4v-4H4z"/><path d="M8.5 9h7M8.5 12h4"/>', send: '<path d="M4 12l16-8-5 16-3.5-6.5z"/><path d="M11.5 13.5L20 4"/>', flag: '<path d="M6 21V4h12l-3 4 3 4H6"/>',
   loud: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>', bed: '<path d="M3 19v-13M3 16h18v3M21 16v-3a3 3 0 0 0-3-3h-8v6"/><circle cx="6.5" cy="12" r="1.5"/>',
   back: '<path d="M15 18l-6-6 6-6"/>', bell: '<path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 7H4c0-1 2-2 2-7M10 20a2 2 0 0 0 4 0"/>',
@@ -79,7 +80,7 @@ if (native) native.onmessage = e => {
   const m = JSON.parse(e.data);
   if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); w?.(m); }
   else if (m.live) { S.live = true; receive(m.live); if (m.live.type !== 'message') sendFaces(); }
-  else if (m.open) { const [v, id] = [].concat(m.open); if (v !== 'person' || who(id)) go(v, id); }
+  else if (m.open) { const [v, id] = [].concat(m.open); if (v === 'suggest') run(() => openSuggestion(id))(); else if (v !== 'person' || who(id)) go(v, id); }
   else if (m.back) goBack();
   else if (m.status) { const was = S.phone?.hide_ok; S.phone = m.status; drawHeader(); if (was !== undefined && was !== m.status.hide_ok && S.view === 'settings' && S.section === 'phone') drawPanel(); } // back from Android's settings
   else if (m.local) receive({ type: 'person', person: m.local });
@@ -209,6 +210,7 @@ function receive(m) {
     if (S.view === 'people') drawPanel();
     if (S.sel === p.to_user) drawHead();
     setTimeout(() => { if (S.pings[p.to_user]?.id === p.id) { delete S.pings[p.to_user]; drawPins(); if (S.view === 'people') drawPanel(); if (S.sel === p.to_user && S.view === 'person') drawHead(); } }, p.answered ? 15000 : p.loud ? 150000 : 60000);
+  } else if (m.type === 'suggest') { loadSuggestions();
   } else if (m.type === 'message') {
     S.unread = m.unread; drawBadge();
     if (S.messages) { const i = S.messages.findIndex(x => x.id === m.message.id); if (i < 0) S.messages.push(m.message); else S.messages[i] = m.message; }
@@ -233,16 +235,33 @@ function clear() {
 }
 const look = (at, zoom, animate = true) => map.fitBounds([at, at], { ...clear(), maxZoom: zoom, animate });
 function visibleCenter() { const c = clear(), z = map.getSize(); return map.containerPointToLatLng([(c.paddingTopLeft[0] + z.x - c.paddingBottomRight[0]) / 2, (c.paddingTopLeft[1] + z.y - c.paddingBottomRight[1]) / 2]); }
+/* Street map, aerial photos, or photos with street names. Remembered on this device. */
+const LAYERS = { street: ['Street', 'Roads, names and most buildings'], photo: ['Satellite', 'Photos from the air'], hybrid: ['Hybrid', 'Photos with roads and names'] };
+const layersOk = () => S.config.map_layers?.length > 1 && (!native || !!S.phone?.layers);
+function remembered() { try { const k = localStorage.getItem('layer'); return LAYERS[k] ? k : 'street'; } catch { return 'street'; } }
+function setLayer(k) {
+  if (native && !S.phone) S.wantLayer = k; // an app from before 1.10 can only show streets; it hasn't said yet
+  if (!layersOk()) k = 'street';
+  if (tiles && S.layer === k) return;
+  S.layer = k; tiles?.remove(); map.getContainer().classList.toggle('photo', k !== 'street');
+  const credit = [k !== 'photo' && S.config.tile_attribution, k !== 'street' && S.config.photo_attribution].filter(Boolean).join(' | ');
+  tiles = L.tileLayer(`/tiles/${k === 'street' ? '' : k + '/'}{z}/{x}/{y}.png`, { maxZoom: 19, attribution: credit }).addTo(map);
+  document.querySelectorAll('.layers button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === k));
+}
+function pickLayer(k) { setLayer(k); try { localStorage.setItem('layer', k); } catch { /* then it starts with streets next time */ } showLayers(false); }
+function showLayers(on) { $('.layers').hidden = !on; $('#layerbtn').setAttribute('aria-expanded', on); if (on) $(`.layers [data-v=${S.layer}]`)?.focus(); }
+function layerButton() { const b = $('#layerbtn'); if (b) b.hidden = !layersOk(); if (S.wantLayer && layersOk()) { setLayer(S.wantLayer); } }
 function makeMap(el) {
   map = L.map(el, { zoomControl: false, maxZoom: 19 }).setView([39.5, -98.35], 4);
-  tiles = L.tileLayer('/tiles/{z}/{x}/{y}.png', { maxZoom: 19, attribution: S.config.tile_attribution }).addTo(map);
   map.attributionControl.setPrefix(false).setPosition('topright');
+  setLayer(remembered());
   placeLayer = L.layerGroup().addTo(map); tripLayer = L.layerGroup().addTo(map); trail = L.layerGroup().addTo(map);
   new ResizeObserver(() => map.invalidateSize()).observe(el);
   const names = () => el.classList.toggle('far', map.getZoom() < 13);
   map.on('dragstart', () => { if (S.follow) setFollow(false); });
   map.on('zoomstart', () => whoPopup?.remove());
   map.on('zoomend', () => { drawPins(); names(); }); names();
+  map.on('click movestart', () => { if (!$('.layers').hidden) showLayers(false); });
   map.on('click', e => { if (draft) { draft.at = e.latlng; drawDraft(); } });
 }
 /* Every icon sits exactly where its person is. People whose icons would cover each other share one stack. */
@@ -744,10 +763,12 @@ async function placeAlerts(place) {
   }
   const fixed = p => S.role !== 'friend' && p.role !== 'friend' && S.places.find(x => x.id === place.id)?.category === 'home';
   const mine = await api('alerts'), others = S.people.filter(p => p.id !== S.me.id), has = (p, k) => !!mine.watches.find(w => w.place_id === place.id && w.target === p.id)?.[k], err = h('p.err');
-  open(h('.pair', {}, h('h1', {}, `Alerts for ${place.name}`), h('p.soft', {}, others.some(fixed) ? 'Coming and going at Home is always told within the family.' : 'Get a notification on your phone. Everyone chooses their own.'), h('form', { onsubmit: async e => {
+  const shut = (p, k) => !!mine.closed?.find(w => w.place_id === place.id && w.target === p.id)?.[k];
+  open(h('.pair', {}, h('h1', {}, `Your alerts for ${place.name}`), h('p.soft', {}, others.some(fixed) ? 'Coming and going at Home is always told within the family.' : `Get a notification on your phone.${others.some(p => shut(p, 'arrive') || shut(p, 'leave')) ? ' Gray ones were turned off by an admin.' : ''}`), h('form', { onsubmit: async e => {
     e.preventDefault(); const f = e.target;
     try { await api(`places/${place.id}/alerts`, 'PUT', others.map(p => ({ target: p.id, arrive: f[`a${p.id}`].checked, leave: f[`l${p.id}`].checked }))); dlg.close(); toast('Alerts saved'); if (S.view === 'settings') drawPanel(); } catch (x) { err.textContent = x.message; }
-  } }, others.length ? h('.watch', {}, h('span'), h('b', {}, 'Arrives'), h('b', {}, 'Leaves'), ...others.flatMap(p => [h('span.row', {}, h('.dot.tiny', { style: { '--c': p.color } }, portrait(p)), p.name), ...[['a', 'arrive', 'arrives'], ['l', 'leave', 'leaves']].map(([n, k, t]) => h('input', { type: 'checkbox', name: n + p.id, checked: has(p, k), disabled: fixed(p), 'aria-label': `When ${p.name} ${t}` }))])) : h('p', {}, 'Add family first.'),
+  } }, others.length ? h('.watch', {}, h('span'), h('b', {}, 'Arrives'), h('b', {}, 'Leaves'), ...others.flatMap(p => [h('span.row', {}, h('.dot.tiny', { style: { '--c': p.color } }, portrait(p)), p.name), ...[['a', 'arrive', 'arrives'], ['l', 'leave', 'leaves']].map(([n, k, t]) => h('input', { type: 'checkbox', name: n + p.id, checked: has(p, k), disabled: fixed(p) || shut(p, k), 'aria-label': `When ${p.name} ${t}` }))])) : h('p', {}, 'Add family first.'),
+    S.me.admin && h('button', { type: 'button', onclick: () => { dlg.close(); go('settings', 'told'); } }, icon('people'), 'Choose for other people'),
     known && mayEdit(known) && known.category !== 'home' && h('button', { type: 'button', onclick: run(async () => { await setMarker(known, true); dlg.close(); }) }, icon('belloff'), 'No alerts here, just a marker'),
     err, h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), others.length > 0 && h('button.primary', { type: 'submit' }, 'Save')))));
 }
@@ -838,12 +859,25 @@ async function setMarker(p, marker) {
 }
 const inCategory = k => S.places.filter(p => (CATEGORIES[p.category] ? p.category : 'other') === k);
 let onlyCategory = '';
+/* Spots someone keeps coming back to that have no name yet. Only their own. */
+async function loadSuggestions() {
+  if (S.role === 'friend') return;
+  try { S.suggestions = await api('suggestions'); } catch { return; } // offline, or an older server
+  if (S.view === 'places') drawPanel();
+  if (S.config.auto_addresses) for (const g of S.suggestions.filter(g => !g.address)) api('address', 'POST', { lat: g.lat, lon: g.lon }).then(r => { g.address = r.address; if (S.view === 'places') drawPanel(); }).catch(() => {});
+}
+async function openSuggestion(id) { await loadSuggestions(); const g = S.suggestions?.find(x => x.id === id); if (g) nameSpot(g); else go('places'); }
+const nameSpot = g => { startDraft({ name: '', lat: g.lat, lon: g.lon, radius: 100 }); if (phoneSize.matches) snap(1); };
+const suggestionRow = g => keyed(h('.person.wraps', {}, h('.dot.place', {}, icon('pin')),
+  h('button.who', { onclick: () => look([g.lat, g.lon], 17), title: 'Show on the map' }, h('strong', {}, g.address || 'A spot without a name'), h('span.fresh', {}, `You stopped here ${g.visits} times`)),
+  h('.row', {}, h('button.primary', { onclick: () => nameSpot(g) }, icon('plus'), 'Name it'), h('button', { onclick: run(async () => { await api('suggestions/' + g.id, 'POST', { answer: 'no' }); S.suggestions = S.suggestions.filter(x => x !== g); drawPanel(); toast("Pring won't ask about this spot again"); }) }, 'No thanks'))), 'suggest' + g.id);
 function placesView() {
   const used = Object.keys(CATEGORIES).filter(k => inCategory(k).length), shown = used.includes(onlyCategory) ? [onlyCategory] : used;
   const row = p => keyed(h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)),
     h('button.who', { onclick: () => look([p.lat, p.lon], 16), title: 'Show on the map' }, h('strong', {}, p.name), h('span.fresh', {}, [isMarker(p) && 'Just a marker', `${isMarker(p) ? 'within' : 'Within'} ${far(p.radius)}`, p.friends && S.role !== 'friend' && 'friends see the name'].filter(Boolean).join(', ')), hereText(p)),
     h('.row.tight', {}, h('button.round', { onclick: run(() => placeAlerts(p)), 'aria-label': `Alerts for ${p.name}${isMarker(p) ? ': off' : ''}` }, icon(isMarker(p) ? 'belloff' : 'bell')), mayEdit(p) && h('button.round', { onclick: () => startDraft(p), 'aria-label': `Edit ${p.name}` }, icon('edit')))), 'place' + p.id);
   return [h('.title', {}, h('h1', {}, 'Places'), S.role !== 'friend' && h('button.primary', { onclick: () => startDraft({ name: '', ...startPoint(), radius: 100 }) }, icon('plus'), 'Add a place')),
+    S.suggestions?.length > 0 && keyed(h('section.placegroup', {}, h('h2', {}, 'Places you visit often'), h('.people', {}, S.suggestions.map(suggestionRow))), 'suggestions'),
     S.places.length > 0 && S.role !== 'friend' && !inCategory('home').length && h('.warn', {}, S.me.admin ? 'Which place is your family’s home? Edit it and choose the category Home.' : 'An admin still has to choose which place is Home.'),
     used.length > 1 && keyed(h('label.pick', {}, h('span', {}, 'Show'), h('select', { onchange: e => { onlyCategory = e.target.value; drawPanel(); } }, h('option', { value: '' }, 'All categories'), used.map(k => h('option', { value: k, selected: k === onlyCategory }, `${CATEGORIES[k][0]} (${inCategory(k).length})`)))), 'pickcat'),
     ...shown.map(k => keyed(h('section.placegroup', {}, h('h2', {}, CATEGORIES[k][0]), h('.people', {}, inCategory(k).map(row))), 'cat-' + k)),
@@ -897,7 +931,7 @@ function startDraft(p) {
       e.preventDefault();
       try {
         const made = await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null, category: draft.category, alerts: tellBox.checked, friends: e.target.friends.checked });
-        const name = e.target.name.value.trim(), draftedAlerts = draft.category !== 'home' && tellBox.checked; done(); toast('Place saved'); if (!p.id && draftedAlerts && S.people.length > 1) await placeAlerts({ id: made.id, name });
+        const name = e.target.name.value.trim(), draftedAlerts = draft.category !== 'home' && tellBox.checked; done(); loadSuggestions(); toast('Place saved'); if (!p.id && draftedAlerts && S.people.length > 1) await placeAlerts({ id: made.id, name });
       } catch (x) { err.textContent = x.message; }
     } }, h('label', {}, 'Name', nameBox), h('label', {}, 'Category', catBox, catNote),
       icons, iconGrid, h('label', {}, h('.day', {}, 'Size', size), sizeBox = h('input', { type: 'range', min: 30, max: Math.max(1000, p.radius), step: 10, value: p.radius, oninput: e => { draft.radius = +e.target.value; size.textContent = far(draft.radius); drawDraft(); } })),
@@ -954,22 +988,23 @@ function personForm(u, users = [], friend = u?.role === 'friend') {
   let pairs;
   const drawLinks = () => links.replaceChildren(h('legend', {}, 'Who sees whom'), h('.watch', {}, h('span'), h('b', {}, u ? `${first} sees` : 'They see'), h('b', {}, u ? `Sees ${first}` : 'Sees them'), ...others.flatMap(x => [h('span.row', {}, h('.dot.tiny', { style: { '--c': x.color } }, portrait(x)), h('span', {}, x.name, (x.child || x.role === 'friend') && h('small', {}, x.child ? 'Child' : 'Friend'))),
     ...[0, 1].map(i => h('input', { type: 'checkbox', checked: pairs.get(x.id)[i], 'aria-label': i ? `${x.name} sees ${first}` : `${first} sees ${x.name}`, onchange: e => { pairs.get(x.id)[i] = e.target.checked; } }))])), h('small.soft', {}, "People who can't see someone don't get their calls for help either."));
-  const childBox = h('label.check', {}, h('input', { type: 'checkbox', name: 'child', checked: !!u?.child, onchange: e => { if (e.target.checked) { for (const x of others) if (x.role === 'friend') pairs.set(x.id, [false, false]); drawLinks(); } } }), h('span', {}, 'This is a child', h('small', {}, 'Ticking this hides them from every friend. You can still allow one below.')));
+  const childBox = h('label.check', {}, h('input', { type: 'checkbox', name: 'child', checked: !!u?.child, onchange: e => { if (!u) $('input', suggestBox).checked = !e.target.checked; if (e.target.checked) { for (const x of others) if (x.role === 'friend') pairs.set(x.id, [false, false]); drawLinks(); } } }), h('span', {}, 'This is a child', h('small', {}, 'Ticking this hides them from every friend. You can still allow one below.')));
   const login = h('details', { open: !!u?.username }, h('summary', {}, 'Browser sign-in'), h('.pair', {}, h('p.soft', {}, 'The phone app needs no password. Fill these in only if this person should also sign in from a browser.'),
     h('label', {}, 'Username', h('input', { name: 'username', value: u?.username || '', autocomplete: 'off', minLength: 2 })),
     h('label', {}, 'Password', h('input', { name: 'password', type: 'password', minLength: 10, autocomplete: 'new-password' }), h('small', {}, u?.can_sign_in ? 'Leave empty to keep the current one.' : 'At least 10 characters.'))));
   const adminBox = h('label.check', {}, h('input', { type: 'checkbox', name: 'admin', checked: !!u?.admin }), 'Admin: can manage people and settings');
+  const suggestBox = h('label.check', {}, h('input', { type: 'checkbox', name: 'suggest', checked: u ? !!u.suggest : true }), h('span', {}, 'Suggest places they visit often', h('small', {}, 'Asks them on their phone to name a spot they keep coming back to.')));
   const limit = h('label', {}, `Speed alert (${imperial() ? 'mph' : 'km/h'})`, h('input', { name: 'limit', type: 'number', min: 0, max: imperial() ? 220 : 350, value: u?.speed_limit ? Math.round(u.speed_limit * perUnit()) : '', placeholder: 'Off' }), h('small', {}, 'Adults in the family are told when this person goes faster. Leave empty for no alert.'));
-  const kind = v => { friend = v; pairs = start(); drawLinks(); limit.hidden = v; links.hidden = !others.length; childBox.hidden = v; adminBox.hidden = v; tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.v === 'friend') === v)); };
+  const kind = v => { friend = v; pairs = start(); drawLinks(); limit.hidden = v; links.hidden = !others.length; childBox.hidden = v; adminBox.hidden = v; suggestBox.hidden = v; tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.v === 'friend') === v)); };
   const tabs = h('.tabs', { role: 'group', 'aria-label': 'Family or friend' }, [['family', 'Family'], ['friend', 'Friend']].map(([v, t]) => { const b = h('button.tab', { type: 'button', onclick: () => kind(v === 'friend') }, t); b.dataset.v = v; return b; }));
   open(h('.pair', {}, h('h1', {}, u ? `Edit ${u.name}` : friend ? 'Invite a friend' : 'Add a person'), h('form', { onsubmit: async e => {
-    e.preventDefault(); const f = e.target, b = { name: f.name.value, username: f.username.value || null, password: f.password.value || null, admin: !friend && f.admin.checked, number: f.number.value.trim(), role: friend ? 'friend' : 'family', child: !friend && f.child.checked, speed_limit: friend ? 0 : (+f.limit.value || 0) / perUnit() };
+    e.preventDefault(); const f = e.target, b = { name: f.name.value, username: f.username.value || null, password: f.password.value || null, admin: !friend && f.admin.checked, number: f.number.value.trim(), role: friend ? 'friend' : 'family', child: !friend && f.child.checked, suggest: friend ? null : f.suggest.checked, speed_limit: friend ? 0 : (+f.limit.value || 0) / perUnit() };
     b.sees = others.filter(x => pairs.get(x.id)[0]).map(x => x.id); b.seen_by = others.filter(x => pairs.get(x.id)[1]).map(x => x.id);
     b.color = look.color; const fresh = look.avatar.startsWith('photo') && look.photo; if (!fresh) b.avatar = look.avatar;
     try { const r = await api('people' + (u ? '/' + u.id : ''), u ? 'PUT' : 'POST', b); if (fresh) await sendPhoto(u ? u.id : r.id, look); dlg.close(); drawPanel(); if (!u) await connectPhone({ id: r.id, name: b.name }, friend); } catch (x) { err.textContent = x.message; }
   } }, h('label', {}, 'Name', h('input', { name: 'name', required: true, maxLength: 40, value: u?.name || '', autocomplete: 'off' })),
     h('label', {}, 'Mobile number', h('input', { name: 'number', type: 'tel', value: u?.number || '', maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'off' }), h('small', {}, 'So the family can text them with one tap if the server can’t be reached.')),
-    u?.id !== S.me.id && tabs, childBox, limit, links, lookPicker(u || {}, look), login, adminBox, err,
+    u?.id !== S.me.id && tabs, childBox, limit, suggestBox, links, u && h('button', { type: 'button', onclick: () => { dlg.close(); showTold(u.id); } }, icon('bell'), `Who gets alerts about ${u.name}`), lookPicker(u || {}, look), login, adminBox, err,
     h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, u ? 'Save' : friend ? 'Create invitation' : 'Add person'))),
     u && (u.id !== S.me.id || who(u.id)?.paired) && h('.row.risky', {}, who(u.id)?.paired && h('button.danger', { onclick: run(() => dropPhone(u)) }, 'Disconnect phone'), u.id !== S.me.id && !!u.two_step && h('button', { onclick: run(async () => { if (await ask(`Turn off two-step sign-in for ${u.name}?`, 'For when they lost their authenticator app and recovery codes. They then sign in with just the password.', 'Turn off')) { await api(`people/${u.id}/two-step`, 'DELETE'); toast('Two-step sign-in is off for them'); drawPanel(); } }) }, 'Reset two-step'), u.id !== S.me.id && h('button.danger', { onclick: run(() => dropPerson(u)) }, 'Delete person'))));
   kind(friend);
@@ -1022,6 +1057,7 @@ const FIELDS = [
   ['retention_days', 'Keep history for', 'days', 1, 3650],
   ['low_battery_pct', 'Low battery alert at', 'percent', 5, 50],
   ['quiet_alert_min', 'Alert when a phone is silent for', 'minutes', 10, 1440],
+  ['suggest_visits', 'Suggest naming a place after', 'visits', 2, 20, 'Stops of 10 minutes or more at the same unnamed spot. Choose who gets these under Family and friends.'],
   ['backup_hour', 'Nightly backup at', 'hour, 0-23', 0, 23],
   ['backup_keep', 'Keep this many backups', 'copies', 1, 365],
 ];
@@ -1037,6 +1073,25 @@ const line = (label, value, ...act) => h('.field.line', {}, h('span', {}, label,
 const usesPhone = (path, body) => api('app/' + path, 'POST', body);
 
 /* Each section: name, icon, one line about it, who sees it, and what it shows. */
+/* Who is told about one person: words for a row, and the form behind Change. */
+const TOLD = { trips: ['Trips', 'On the way somewhere, and got there', 'car'], checkins: ['Check-ins', 'Said they are OK', 'check'], battery: ['Low battery', null, 'phone'], quiet: ['Silent phone', 'No signal for a while, or location turned off', 'help'], routines: ["Didn't arrive", 'Not where they should be by a set time', 'clock'], speed: ['Speeding', 'Above the limit set for them under Family and friends', 'move'] };
+const toldLabel = (t, own) => t.topic !== 'place' ? TOLD[t.topic] : t.always ? [t.name, 'Always on for the family'] : t.place_id ? [t.name, t.own && 'Its own choice'] : ['All other places', `New places too${own ? `. ${own} ${own === 1 ? 'place has its' : 'places have their'} own choice below` : ''}`, 'pin'];
+function toldText(t, people) {
+  const heard = l => { const on = l.filter(i => !t.muted.includes(i)), n = on.map(i => people.find(p => p.id === i)?.name).filter(Boolean); return !n.length ? 'Nobody' : n.length === t.can.length && n.length > 1 ? 'Everyone' : n.length === 1 ? `Only ${n[0]}` : n.join(', '); };
+  if (t.topic !== 'place') return heard(t.who);
+  if (t.place_id && !t.own && !t.always) return 'Same as all other places';
+  const a = heard(t.arrive), l = heard(t.leave); return a === l ? a : `Arrives: ${a}. Leaves: ${l}`;
+}
+function showTold(uid) { S.toldFor = uid; go('settings', 'told'); }
+function toldForm(p, t, people) {
+  const err = h('p.err'), place = t.topic === 'place', cols = place ? [['arrive', 'Arrives'], ['leave', 'Leaves']] : [['who', 'Told']], [name] = toldLabel(t), can = people.filter(x => t.can.includes(x.id));
+  const save = async b => { try { await api(`people/${p.id}/told`, 'PUT', { topic: t.topic, place_id: t.place_id, ...b }); dlg.close(); toast('Saved'); drawPanel(); } catch (x) { err.textContent = x.message; } };
+  open(h('.pair', {}, h('h1', {}, place ? `${p.name} at ${t.place_id ? name : 'all other places'}` : `${name}: ${p.name}`), h('p.soft', {}, 'Tick who gets a notification.'), h('form', { onsubmit: e => { e.preventDefault(); const f = e.target; save(Object.fromEntries(cols.map(([k]) => [k, can.filter(x => f[k + x.id].checked).map(x => x.id)]))); } },
+    can.length ? h('.watch' + (place ? '' : '.one'), {}, h('span'), ...cols.map(([, l]) => h('b', {}, l)), ...can.flatMap(x => [h('span.row', {}, h('.dot.tiny', { style: { '--c': who(x.id)?.color } }, portrait(who(x.id) || x)), h('span', {}, x.name, t.muted.includes(x.id) && h('small.soft', {}, 'Turned these off for themselves'))),
+      ...cols.map(([k, l]) => h('input', { type: 'checkbox', name: k + x.id, checked: t[k].includes(x.id), 'aria-label': `${x.name}: ${l}` }))])) : h('p', {}, 'Nobody can see this yet.'),
+    t.place_id > 0 && t.own && h('button', { type: 'button', onclick: () => save({ same: true }) }, 'Same as all other places'),
+    err, h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), can.length > 0 && h('button.primary', { type: 'submit' }, 'Save')))));
+}
 const SECTIONS = {
   phone: { title: 'This phone', icon: 'phone', about: 'Server address, permissions, updates', when: () => native, async view() {
     const st = S.phone = await usesPhone('status'), err = h('p.err');
@@ -1066,7 +1121,7 @@ const SECTIONS = {
       h('h2', {}, 'Tell me about'), toggle('Arrivals and departures', 'When family comes and goes at your places. Choose who and where below. Home is always on for family.', mine.prefs.places, pref('places')), S.grown && toggle("People who didn't arrive", null, mine.prefs.routines, pref('routines')), toggle('Check-ins', 'When someone says they are OK', mine.prefs.checkins, pref('checkins')), toggle('Trips', 'When someone is on the way, and when they get there', mine.prefs.trips, pref('trips')),
       S.grown && toggle('Speeding', 'Only for people with a speed alert set by an admin, under Family and friends', mine.prefs.speed, pref('speed')), toggle('Low battery', `When a phone drops to ${S.config.low_battery_pct ?? 15}%`, mine.prefs.battery, pref('battery')), toggle('Silent phones', `When a phone hasn't reported for ${span((S.config.quiet_alert_min ?? 60) * 6e4)}, or location is turned off on it`, mine.prefs.quiet, pref('quiet')),
       native && line('Sounds', 'A sound for each kind of alert', h('button', { onclick: run(() => S.phone?.tones ? go('settings', 'sounds') : usesPhone('sounds')) }, 'Choose')),
-      h('h2', {}, 'Arrivals and departures'), h('p.soft', {}, 'On for the whole family at every place, unless you change it here.'),
+      h('h2', {}, 'Arrivals and departures'), h('p.soft', {}, `These are your own alerts. An admin chooses who may get which.`), S.me.admin && h('button', { onclick: () => go('settings', 'told') }, icon('people'), 'Choose for other people'),
       h('.people', {}, S.places.filter(p => !isMarker(p)).map(p => { const n = mine.watches.filter(w => w.place_id === p.id).map(w => who(w.target)?.name).filter(Boolean); return h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)), h('span.who', {}, h('strong', {}, p.name), h('span.fresh', {}, n.length ? n.join(', ') : 'No alerts')), h('button', { onclick: run(() => placeAlerts(p)) }, 'Choose')); })),
       S.places.some(isMarker) && h('p.soft', {}, `Just markers, without alerts: ${S.places.filter(isMarker).map(p => p.name).join(', ')}.`), !S.places.length && h('p.soft', {}, 'No places yet. Add one under Places.')];
   } },
@@ -1085,7 +1140,30 @@ const SECTIONS = {
         h('span.who', {}, h('strong', {}, u.name, !!u.admin && h('span.badge', {}, 'Admin'), !!u.child && h('span.badge', {}, 'Child'), u.role === 'friend' && h('span.badge.friend', {}, 'Friend')),
           h('span.fresh', {}, [u.role === 'friend' && `Sees ${nameList(u.sees)}. Seen by ${nameList(u.seen_by)}.`, !d && 'No phone connected'].filter(Boolean).join(' ')),
           d && h('button.device', { onclick: run(() => openDevice(u)), 'aria-label': `${u.name}'s phone: ${d.model || 'phone'}, app ${d.version}${d.behind ? ', update waiting' : ''}` }, icon('phone'), h('span', {}, d.model || 'Phone', h('small', {}, `App ${d.version || 'unknown'}${d.moved ? ', move to the new app' : d.asked ? ', update requested' : d.behind ? ', update waiting' : ''}`)), icon('next'))),
-        h('.row', {}, h('button' + (p.paired ? '' : '.primary'), { onclick: run(() => connectPhone(p, u.role === 'friend' && !p.paired)) }, icon('phone'), p.paired ? 'Replace phone' : u.role === 'friend' ? 'Get link' : 'Connect phone'), h('button.round', { onclick: () => personForm(u, users), 'aria-label': `Edit ${u.name}` }, icon('edit')))); }))];
+        h('.row.snug', {}, h('button' + (p.paired ? '' : '.primary'), { onclick: run(() => connectPhone(p, u.role === 'friend' && !p.paired)) }, icon('phone'), p.paired ? 'Replace phone' : u.role === 'friend' ? 'Get link' : 'Connect phone'), h('button.round', { onclick: () => showTold(u.id), 'aria-label': `Who gets alerts about ${u.name}`, title: `Who gets alerts about ${u.name}` }, icon('bell')), h('button.round', { onclick: () => personForm(u, users), 'aria-label': `Edit ${u.name}` }, icon('edit')))); }))];
+  } },
+  told: { title: 'Who gets which alerts', icon: 'bell', about: 'Choose who is told about whom', admin: true, async view() {
+    const people = S.people.filter(p => p.id); if (!who(S.toldFor)) S.toldFor = who(S.me.id) ? S.me.id : people[0]?.id;
+    if (people.length < 2) return [h('p.soft', {}, 'Add family first, under Family and friends.')];
+    const p = who(S.toldFor), r = await api(`people/${p.id}/told`), own = r.topics.filter(t => t.place_id && t.own && !t.always).length;
+    const row = t => { const [name, about, pic] = toldLabel(t, own); return h('.person.inline', {}, h('.dot.place', {}, t.place_id ? placeIcon(t.icon) : icon(pic)), h('span.who', {}, h('strong', {}, name), h('span.fresh', {}, toldText(t, r.people)), about && h('span.fresh', {}, about)), !t.always && h('button', { onclick: () => toldForm(p, t, r.people), 'aria-label': `Change ${name}` }, 'Change')); };
+    return [h('label.pick', {}, h('span', {}, 'Alerts about'), h('select', { onchange: e => { S.toldFor = +e.target.value; drawPanel(); } }, people.map(x => h('option', { value: x.id, selected: x.id === p.id }, x.name)))),
+      h('h2', {}, `When ${p.name} arrives or leaves`), h('.people', {}, r.topics.filter(t => t.topic === 'place').map(row)),
+      r.markers.length > 0 && h('p.soft', {}, `Just markers, without alerts: ${r.markers.join(', ')}.`),
+      h('h2', {}, 'Everything else'), h('.people', {}, r.topics.filter(t => t.topic !== 'place').map(row)),
+      h('p.soft', {}, 'Calls for help always reach everyone who can see this person.')];
+  } },
+  maps: { title: 'Maps', icon: 'map', about: 'Street map and satellite photos', admin: true, async view() {
+    const m = await api('maps'), note = h('p.soft'), own = m.own;
+    const box = (name, value, hint, extra) => h('input', { name, value: value || '', placeholder: hint, autocomplete: 'off', maxLength: 400, ...extra });
+    return [h('p.soft', {}, 'Your server fetches the map pictures and keeps copies, so no map company sees your family’s phones. Leave a box empty to use the built-in source.'),
+      h('form.fields', { onsubmit: async e => { e.preventDefault(); const f = e.target, b = $('button', f); b.disabled = true; note.className = 'soft'; note.textContent = 'Testing…';
+        try { await api('maps', 'PUT', Object.fromEntries(['street', 'street_credit', 'photo', 'photo_credit'].map(k => [k, f[k].value.trim()]))); note.className = 'good'; note.textContent = 'Saved. New pictures load as you move the map.'; tiles.redraw(); } catch (x) { note.className = 'err'; note.textContent = x.message; } b.disabled = false; } },
+        h('label', {}, 'Satellite photos', box('photo', own.photo, 'Built in: USGS, United States only'), h('small', {}, 'For other countries or newer photos, paste an address with {z}, {x} and {y} from a provider you have an account with.')),
+        h('label', {}, 'Credit shown for the photos', box('photo_credit', own.photo_credit, 'Photos: USGS, USDA', { maxLength: 200 })),
+        h('label', {}, 'Street map', box('street', own.street, 'Built in: OpenStreetMap'), h('small', {}, 'Volunteers draw OpenStreetMap, so some buildings are missing. Satellite and Hybrid show every one.')),
+        h('label', {}, 'Credit shown for the street map', box('street_credit', own.street_credit, '© OpenStreetMap contributors', { maxLength: 200 })),
+        note, h('.savebar', {}, h('button.primary', { type: 'submit' }, 'Save and test')))];
   } },
   tracking: { title: 'Tracking', icon: 'sliders', about: 'Update interval, stops, history, units', admin: true, view() {
     const c = S.config, err = h('p.err');
@@ -1273,7 +1351,7 @@ function gate(title, ...kids) {
 }
 function authForm(fields, button, path) {
   const err = h('p.err');
-  return h('form', { onsubmit: async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { const r = await api(path, 'POST', b); if (r.need_code) { err.textContent = ''; const c = codeField(); e.target.querySelector('button').before(c); $('input', c).focus(); return; } location.pathname === '/manage' ? location.reload() : location.replace('/'); } catch (x) { err.textContent = x.message; } } },
+  return h('form', { onsubmit: async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { const r = await api(path, 'POST', b); if (r.need_code) { err.textContent = ''; const c = codeField(); e.target.querySelector('button').before(c); $('input', c).focus(); return; } if (self !== top && !(await api('me').catch(() => null))) { err.replaceChildren('Signed in, but this browser doesn’t keep the sign-in inside Home Assistant. ', h('a', { href: location.origin, target: '_blank', rel: 'noopener' }, 'Open Pring in its own tab')); return; } location.pathname === '/manage' ? location.reload() : location.replace('/'); } catch (x) { err.textContent = x.message; } } },
     fields.map(([name, label, help, extra]) => h('label', {}, label, h('input', { name, required: true, ...extra }), help && h('small', {}, help))), err, h('button.primary', { type: 'submit' }, button));
 }
 const codeField = () => h('label', {}, 'Code from your authenticator app', h('input', { name: 'code', required: true, autocomplete: 'one-time-code', autocapitalize: 'none', maxLength: 20 }), h('small', {}, 'Lost it? A recovery code works too.'));
@@ -1308,14 +1386,15 @@ async function startMap() {
   const top = h('.top', {}, h('button.handle', { 'aria-label': 'Resize the panel' }), h('.brand', {}, h('img', { src: '/static/icon.svg', alt: '' }), h('span', {}, S.config.app_name)));
   const panel = h('aside.panel', {}, top, h('.scroll'));
   document.body.classList.toggle('in-app', inApp);
-  app.replaceChildren(h('header.header'), h('.shell.v-people', {}, h('main', { id: 'map' }), h('.tools', {}, h('button', { onclick: () => { setFollow(false); fitAll(); }, 'aria-label': 'Show everyone', title: 'Show everyone' }, icon('fit')), h('button', { id: 'follow', hidden: true, onclick: () => { setFollow(!S.follow); const p = who(S.sel); if (S.follow && p) { if (win || S.scrub != null) { win = null; S.scrub = null; ghost?.remove(); ghost = null; loadHistory(); } look([p.fix.lat, p.fix.lon], Math.max(map.getZoom(), 15)); } } }, icon('target')),
+  app.replaceChildren(h('header.header'), h('.shell.v-people', {}, h('main', { id: 'map' }), h('.tools', {}, h('button', { onclick: () => { setFollow(false); fitAll(); }, 'aria-label': 'Show everyone', title: 'Show everyone' }, icon('fit')), h('button', { id: 'layerbtn', hidden: true, 'aria-expanded': 'false', 'aria-label': 'Street, satellite or hybrid map', title: 'Street, satellite or hybrid map', onclick: () => showLayers($('.layers').hidden) }, icon('layers')),
+    h('.layers', { hidden: true, onkeydown: e => { if (e.key === 'Escape') { e.stopPropagation(); showLayers(false); $('#layerbtn').focus(); } } }, Object.entries(LAYERS).map(([k, [t, about]]) => { const b = h('button', { onclick: () => pickLayer(k) }, h('strong', {}, t), h('small', {}, about)); b.dataset.v = k; return b; })), h('button', { id: 'follow', hidden: true, onclick: () => { setFollow(!S.follow); const p = who(S.sel); if (S.follow && p) { if (win || S.scrub != null) { win = null; S.scrub = null; ghost?.remove(); ghost = null; loadHistory(); } look([p.fix.lat, p.fix.lon], Math.max(map.getZoom(), 15)); } } }, icon('target')),
     h('.zoom', {}, h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Zoom in' }, icon('plus')), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Zoom out' }, h('span.minus'))), h('button.sosbtn', { onclick: run(callForHelp), 'aria-label': 'Call for help', title: 'Call for help' }, 'SOS')), panel));
   const placeBar = () => phoneSize.matches ? app.append(bar) : top.append(bar);
   placeBar(); phoneSize.addEventListener('change', () => { placeBar(); drawPanel(); });
-  if (native) usesPhone('status').then(st => { S.phone = st; drawHeader(); }).catch(() => {});
+  if (native) usesPhone('status').then(st => { S.phone = st; drawHeader(); layerButton(); }).catch(() => {});
   if (inApp && !native) bar.lastChild.remove(); // very old apps can't use settings here
   makeSheet(top, panel); snap(1);
-  makeMap($('#map')); receive({ type: 'state', ...st }); drawHeader(); drawPanel(); connect();
+  makeMap($('#map')); receive({ type: 'state', ...st }); drawHeader(); drawPanel(); connect(); layerButton(); loadSuggestions();
   if (location.pathname === '/manage' && S.me.kind === 'web') go('settings');
   setInterval(() => { if (S.view === 'people') drawPanel(); if (S.view === 'person') { drawHead(); if (S.scrub == null) describe(); } drawPins(); }, 10000);
 }

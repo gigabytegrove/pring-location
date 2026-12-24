@@ -131,6 +131,169 @@
           "description": "The text to send."
         }
       }
+    },
+    "who_is_told": {
+      "name": "See who gets which alerts",
+      "description": "Returns who is told what about a person.",
+      "fields": {
+        "device_id": {
+          "name": "Person",
+          "description": "The person the alerts are about."
+        }
+      }
+    },
+    "set_alerts": {
+      "name": "Choose who gets alerts",
+      "description": "Sets who is told about a person. Coming home and leaving home is always told within the family.",
+      "fields": {
+        "device_id": {
+          "name": "About",
+          "description": "The person the alerts are about."
+        },
+        "about": {
+          "name": "Kind",
+          "description": "Which alerts to set."
+        },
+        "place": {
+          "name": "Place",
+          "description": "Only for arrivals. Leave empty for all places without their own choice."
+        },
+        "when": {
+          "name": "When",
+          "description": "Only for arrivals."
+        },
+        "tell": {
+          "name": "Tell",
+          "description": "Exactly these people are told. Leave empty for nobody."
+        }
+      }
+    },
+    "add_place": {
+      "name": "Add a place",
+      "description": "Adds a place to Pring.",
+      "fields": {
+        "name": {
+          "name": "Name",
+          "description": "What it is called."
+        },
+        "location": {
+          "name": "Location",
+          "description": "Where it is, and how large."
+        },
+        "category": {
+          "name": "Category",
+          "description": "What kind of place it is."
+        },
+        "alerts": {
+          "name": "Alerts",
+          "description": "Turn off to make it just a marker on the map."
+        },
+        "friends": {
+          "name": "Friends can see it",
+          "description": "Otherwise friends only see that someone has stopped."
+        }
+      }
+    },
+    "update_place": {
+      "name": "Change a place",
+      "description": "Changes only what you fill in.",
+      "fields": {
+        "place": {
+          "name": "Place",
+          "description": "Its name now."
+        },
+        "name": {
+          "name": "New name",
+          "description": "Leave empty to keep the name."
+        },
+        "location": {
+          "name": "Location",
+          "description": "Leave empty to keep it where it is."
+        },
+        "category": {
+          "name": "Category",
+          "description": "What kind of place it is."
+        },
+        "alerts": {
+          "name": "Alerts",
+          "description": "Turn off to make it just a marker on the map."
+        },
+        "friends": {
+          "name": "Friends can see it",
+          "description": "Otherwise friends only see that someone has stopped."
+        }
+      }
+    },
+    "remove_place": {
+      "name": "Remove a place",
+      "description": "Past visits then show as unnamed stops. Home can't be removed.",
+      "fields": {
+        "place": {
+          "name": "Place",
+          "description": "Its name."
+        }
+      }
+    },
+    "dismiss_suggestion": {
+      "name": "Dismiss a suggested place",
+      "description": "Pring won't suggest that spot again.",
+      "fields": {
+        "suggestion": {
+          "name": "Suggestion",
+          "description": "The number from the pring_suggestion event."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Pring",
+        "data": {
+          "panel": "Show Pring in the sidebar"
+        },
+        "data_description": {
+          "panel": "The complete Pring page, with the map, places, messages and settings."
+        }
+      }
+    }
+  },
+  "selector": {
+    "about": {
+      "options": {
+        "arrivals": "Arrivals and departures",
+        "trips": "Trips",
+        "checkins": "Check-ins",
+        "battery": "Low battery",
+        "quiet": "Silent phone",
+        "routines": "Didn't arrive",
+        "speed": "Speeding"
+      }
+    },
+    "when": {
+      "options": {
+        "both": "Arrives and leaves",
+        "arrives": "Arrives",
+        "leaves": "Leaves"
+      }
+    },
+    "category": {
+      "options": {
+        "home": "Home",
+        "family": "Family and friends",
+        "health": "Doctors and health",
+        "school": "School and childcare",
+        "work": "Work",
+        "store": "Stores",
+        "food": "Food and drink",
+        "fitness": "Sports and fitness",
+        "outdoors": "Parks and outdoors",
+        "worship": "Worship",
+        "services": "Banks and services",
+        "travel": "Travel",
+        "fun": "Fun and entertainment",
+        "other": "Other"
+      }
     }
   }
 }

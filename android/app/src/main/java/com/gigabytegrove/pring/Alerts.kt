@@ -102,6 +102,18 @@ object Notify {
                     .putExtra("id", n.getString("id")).putExtra("person", n.getInt("user_id")), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             }.build())
     }
+    /** They keep coming back to a spot without a name. Asked once for each spot. */
+    fun suggest(g: org.json.JSONObject) {
+        val id = g.getLong("id"); val at = if (g.isNull("address")) "" else g.optString("address")
+        val text = c.getString(R.string.suggest_text)
+        post(12, "$id", NotificationCompat.Builder(c, channel(Tones.Kind.NEWS)).setSmallIcon(R.drawable.ic_notify).setContentTitle(c.getString(R.string.suggest_title, g.getInt("visits")))
+            .setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(listOf(at, text).filter { it.isNotEmpty() }.joinToString("\n"))).setAutoCancel(true)
+            .setContentIntent(open(MainActivity::class.java, 16) { action = "suggest:$id"; putExtra("suggest", id) })
+            .addAction(0, c.getString(R.string.suggest_yes), open(MainActivity::class.java, 16) { action = "suggest:$id"; putExtra("suggest", id) })
+            .addAction(0, c.getString(R.string.suggest_no), PendingIntent.getBroadcast(c, 17, Intent(c, ReplyReceiver::class.java).setAction("suggest:$id").putExtra("id", "$id"),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
+    }
+    fun suggestDone(id: Long) = NotificationManagerCompat.from(c).cancel("$id", 12)
     fun noticeDone(id: String) = NotificationManagerCompat.from(c).cancel(id, 7)
 
     fun message(m: org.json.JSONObject) {
@@ -208,6 +220,7 @@ open class Looping(private val fallback: String, private val limit: Long) {
 class ReplyReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val id = i.getStringExtra("id") ?: return
+        if (i.action?.startsWith("suggest:") == true) { Notify.suggestDone(id.toLong()); Engine.noPlace(id.toLong()) }
         when (i.action) {
             "ping" -> { Notify.pingDone(id); Engine.answerPing(id) }
             "sos" -> Engine.silence(id, responding = true)

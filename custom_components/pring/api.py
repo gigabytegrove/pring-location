@@ -51,11 +51,35 @@ class PringApi:
     async def day_off(self, person: int, until: str) -> None:
         await self.request("PUT", f"people/{person}/off", json={"until": until})
 
-    async def picture(self, path: str) -> bytes | None:
-        """A map square or an icon. None when the server has no such picture."""
+    async def add_place(self, place: dict[str, Any]) -> None:
+        await self.request("POST", "places", json=place)
+
+    async def edit_place(self, place_id: int, place: dict[str, Any]) -> None:
+        await self.request("PUT", f"places/{place_id}", json=place)
+
+    async def delete_place(self, place_id: int) -> None:
+        await self.request("DELETE", f"places/{place_id}")
+
+    async def set_told(self, person: int, choice: dict[str, Any]) -> None:
+        await self.request("PUT", f"people/{person}/told", json=choice)
+
+    async def told(self, person: int) -> dict[str, Any]:
+        return await self.request("GET", f"people/{person}/told")
+
+    async def answer_suggestion(self, suggestion: int, answer: str) -> None:
+        await self.request("POST", f"suggestions/{suggestion}", json={"answer": answer})
+
+    async def allow_frame(self, origins: list[str]) -> str | None:
+        """Lets Home Assistant's own pages show Pring. Answers with Pring's public address."""
+        return (await self.request("PUT", "ha/frame", json={"origins": origins})).get("url")
+
+    async def picture(self, path: str) -> tuple[bytes, str, bool] | None:
+        """A map square or an icon, its type, and whether it may be kept. None when the server has no such picture."""
         try:
             async with self.session.get(f"{self.url}/{path}", headers=self._headers, timeout=aiohttp.ClientTimeout(total=20)) as r:
-                return await r.read() if r.status == 200 and r.content_type.startswith("image/") else None
+                if r.status != 200 or r.content_type not in ("image/png", "image/jpeg"):
+                    return None
+                return await r.read(), r.content_type, r.headers.get("X-Tile") != "draft"
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return None
 

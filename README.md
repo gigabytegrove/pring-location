@@ -96,6 +96,10 @@ Refused sign-ins are also in `docker compose logs pring` as `Sign-in refused fro
 
 **Together.** When several people arrive or leave together, everyone else gets one alert with all the names, and the people who were along get none about each other. If someone nearby hasn't quite come in yet, the alert waits for them, up to two minutes. Someone whose phone had no signal on the way is added to the alert later, without another sound. Speed and trip alerts work the same way: one per car.
 
+**Who gets which alerts.** An admin decides under **Settings, Who gets which alerts**: pick a person, then who is told when they arrive or leave, travel, check in, run low on battery, go silent, speed or don't arrive. **All other places** covers every place without its own choice, including ones you add later. The admin's choice comes first; within it, everyone can still turn off alerts they don't want. Home stays on for the whole family, and calls for help always reach everyone who can see that person.
+
+**Place suggestions.** Someone who has stopped at the same unnamed spot three times, for ten minutes or more and on at least two days, gets a notification: "You've been here 3 times. Create a place for it in Pring?" Each spot is asked about once, only to that person, and stays under **Places** until they answer. Adults in the family get these, children don't; change it per person under **Settings, Family and friends**, and the number of visits under **Tracking**.
+
 **Markers.** Not every place needs alerts. Stores, restaurants, parks, services, travel and entertainment start as markers: they have a name on the map and show up in **Activity**, but nobody is notified. Switch any place either way with its bell under **Places**, or when you edit it.
 
 **Arrivals and departures.** Within the family these are on for everyone, at every place that isn't a marker. Change it under **Settings, Alerts**, or with the bell next to a place. Everyone chooses for themselves. An arrival is announced after about a minute and a departure after about three, so GPS drift doesn't set them off. **Activity** lists what happened.
@@ -148,7 +152,7 @@ Your positions are stored and sent when the connection returns. Pings and calls 
 
 In HACS, add this repository as a custom repository of type **Integration** and install Pring, or copy `custom_components/pring` into your `config/custom_components`. Restart, then add **Pring** under Settings, Devices & services. It asks for the server address and a code from Pring's **Settings, Connect Home Assistant**.
 
-HACS can only read this repository if it is public or your HACS GitHub account can access it. Otherwise, copy the folder.
+HACS only works with public repositories. While this one is private, copy the folder.
 
 **Dashboard cards.** Edit a dashboard, choose **Add card**, and search for Pring:
 
@@ -165,7 +169,12 @@ title: Family
 height: 420          # pixels
 people: [Sam, Dana]  # leave out for everyone
 places: true
+layer: hybrid        # street, photo or hybrid; the buttons on the map switch too
+follow: true         # keep everyone in view as they move
+controls: true       # the buttons on the map
 ```
+
+**Pring in the sidebar.** The complete Pring page opens inside Home Assistant, with every setting. Sign in there once with your Pring username and password. This needs Home Assistant's own addresses to be set under Settings, System, Network, because Pring lets only those show its pages. Browsers keep the sign-in only when both are on the same domain, such as `ha.example.com` and `pring.example.com`, and both use https. Otherwise the page offers to open Pring in its own tab. To hide it, open the integration's **Configure**.
 
 Your family's icons also appear on Home Assistant's own map.
 
@@ -182,7 +191,27 @@ Each person becomes a device:
 | Ping, Ring on silent | Buttons for their phone |
 | Day off | Switch that silences "didn't arrive" alerts for today |
 
-Events: `pring_sos` (`person`, `active`, `reason`, `latitude`, `longitude`; the reason is `help` or `crash`), `pring_alert` (`person`, `kind`: `low_battery`, `quiet`, `back`, `location_off`, `missing`, `there`, `checkin`, `trip`, `trip_end` or `speed`, `value`, `place`), `pring_place_changed` (`person`, `from`, `to`), `pring_ping_answered` (`person`, `from`). The action `pring.location_at` returns where a person was at a given time.
+Events: `pring_sos` (`person`, `active`, `reason`, `latitude`, `longitude`; the reason is `help` or `crash`), `pring_alert` (`person`, `kind`: `low_battery`, `quiet`, `back`, `location_off`, `missing`, `there`, `checkin`, `trip`, `trip_end` or `speed`, `value`, `place`), `pring_place_changed` (`person`, `from`, `to`), `pring_ping_answered` (`person`, `from`). `pring_suggestion` (`person`, `suggestion`, `visits`, `latitude`, `longitude`, `address`) comes when someone keeps going back to a spot without a name.
+
+| Action | What it does |
+| --- | --- |
+| `pring.location_at` | Returns where a person was at a given time |
+| `pring.ring`, `pring.send_message` | Reach a phone, one person or everyone |
+| `pring.set_alerts`, `pring.who_is_told` | Choose, or look up, who is told what about a person |
+| `pring.add_place`, `pring.update_place`, `pring.remove_place` | Manage places |
+| `pring.dismiss_suggestion` | Don't suggest that spot again |
+
+Only Home Assistant admins and automations can change places and alerts. The connection itself can do both, so disconnect a Home Assistant you no longer trust under **Settings, Home Assistant**.
+
+For example, only Jennifer is told when Brad comes and goes:
+
+```yaml
+action: pring.set_alerts
+data:
+  device_id: <Brad>
+  about: arrivals
+  tell: [<Jennifer>]
+```
 
 ```yaml
 automation:
@@ -264,7 +293,7 @@ Also keep a copy of `signing/` (the app's signing key), which is not in the back
 
 **Street addresses** for stops at unnamed places use the same service. When someone opens a day, your server sends the position of each unnamed stop, once and without a name. Turn that off under **Settings, Tracking**; then only stops where someone presses **Find address** are sent.
 
-Map images come from OpenStreetMap through your server, which caches them. For heavy use, point `PRING_TILE_URL` at another provider.
+**Maps.** The layers button switches between **Street**, **Satellite** and **Hybrid** (photos with roads and names). All pictures come through your server, which caches them, so map providers never see your family's phones. Streets come from OpenStreetMap, which volunteers draw, so some buildings are missing there. Photos come from the US Geological Survey and the USDA: public domain, free, United States only, and often a few years old. For another country or newer photos, enter a provider's address under **Settings, Maps**. The first look at an area can take some seconds to turn sharp; after that it is stored for `PRING_TILE_CACHE_DAYS`.
 
 ## Tests
 

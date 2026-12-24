@@ -154,7 +154,8 @@ def test_ha(c):
     t = c.post("/api/pair", json={"code": code, "kind": "ha"}).json()["token"]
     ha = {"Authorization": "Bearer " + t}
     assert c.get("/api/state", headers=ha).status_code == 200
-    assert c.post("/api/places", json={"name": "x", "lat": 1, "lon": 1}, headers=ha).status_code == 403
+    assert c.post("/api/places", json={"name": "x", "lat": 1, "lon": 1}, headers=ha).status_code == 200
+    assert c.get("/api/config", headers=ha).status_code in (403, 405) and c.get("/api/people", headers=ha).status_code == 403
     with socket(c, ha) as w:
         assert w.receive_json()["type"] == "state"
         tid = c.get("/api/ha/connections").json()[0]["id"]
@@ -817,7 +818,7 @@ def test_every_route_is_guarded(c):
     found = routes()
     assert len(found) > 60
     for method, path, r in found:
-        url = path.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0").replace("{name}", "x").replace("{uid}", "1").replace("{", "").replace("}", "")
+        url = path.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0").replace("{name}", "x").replace("{uid}", "1").replace("{layer}", "photo").replace("{gid}", "1").replace("{", "").replace("}", "")
         if path in OPEN:
             continue
         assert needs(r, main.signed_in), path
@@ -1230,3 +1231,156 @@ def test_markers(c, tmp_path):
     from app.db import MARKERS
     js = (Path(main.__file__).parent.parent / "static/app.js").read_text()
     assert re.findall(r"'(\w+)'", re.search(r"const MARKERS = \[(.*?)\]", js)[1]) == list(MARKERS)
+
+
+def topic(c, uid, kind="place", pid=0, headers=None):
+    return next(t for t in c.get(f"/api/people/{uid}/told", headers=headers).json()["topics"] if (t["topic"], t["place_id"]) == (kind, pid))
+
+
+def test_admin_chooses_who_is_told(c, monkeypatch):
+    """Brad's comings and goings reach only Jen, except at home, where everyone in the family is told."""
+    monkeypatch.setattr(main, "HOLD_MS", {"arrive": 0, "leave": 0})
+    jen, kaleb, pat = (c.post("/api/people", json={"name": n} | k).json()["id"] for n, k in (("Jen", {}), ("Kaleb", {"child": True}), ("Pat", {"role": "friend"})))
+    phones = {n: connect(c, i) for n, i in (("brad", 1), ("jen", jen), ("kaleb", kaleb))}
+    home = c.post("/api/places", json={"name": "Home", "lat": 40, "lon": -75, "radius": 100, "category": "home"}).json()["id"]
+    work = c.post("/api/places", json={"name": "Work", "lat": 41, "lon": -75, "radius": 100}).json()["id"]
+    assert topic(c, 1)["arrive"] == [jen, kaleb] and topic(c, 1, pid=home)["always"] and not topic(c, 1, pid=work)["own"]
+    put = lambda **b: c.put("/api/people/1/told", json={"topic": "place"} | b)
+    assert put(place_id=home, arrive=[], leave=[]).status_code == 409
+    assert put(place_id=99, arrive=[], leave=[]).status_code == 404
+    assert c.put("/api/people/1/told", json={"topic": "place", "arrive": []}, headers=phones["jen"]).status_code == 403  # not an admin
+    assert put(arrive=[jen], leave=[jen]).status_code == 200
+    assert topic(c, 1, pid=work)["arrive"] == [jen] == topic(c, 1, pid=work)["leave"]
+    gym = c.post("/api/places", json={"name": "Gym", "lat": 42, "lon": -75, "radius": 100}).json()["id"]
+    assert topic(c, 1, pid=gym)["arrive"] == [jen]  # new places follow
+    # Kaleb can't get round it himself, and his page says so.
+    assert {"target": 1, "place_id": work, "arrive": True, "leave": True} in c.get("/api/alerts", headers=phones["kaleb"]).json()["closed"]
+    c.put(f"/api/places/{work}/alerts", json=[{"target": 1, "arrive": True, "leave": True}], headers=phones["kaleb"])
+    assert topic(c, 1, pid=work)["arrive"] == [jen]
+    report(c, phones["brad"], 40, 10, 60); report(c, phones["brad"], 41, 8, 40)
+    main.settle()
+    got = lambda n: [(x["kind"], x["place"]) for x in c.post("/api/points", json={"points": []}, headers=phones[n]).json()["notices"]]
+    assert ("arrive", "Work") in got("jen") and ("leave", "Home") in got("jen")
+    assert got("kaleb") == [("leave", "Home")]
+    # One place can differ, and go back to following the rest. Turning someone on undoes their own "no".
+    c.put(f"/api/places/{work}/alerts", json=[{"target": 1}], headers=phones["jen"])
+    assert topic(c, 1, pid=work)["arrive"] == []
+    put(place_id=work, arrive=[jen, kaleb], leave=[jen])
+    t = topic(c, 1, pid=work)
+    assert t["own"] and t["arrive"] == [jen, kaleb] and t["leave"] == [jen]
+    put(place_id=work, same=True)
+    assert topic(c, 1, pid=work)["arrive"] == [jen] and not topic(c, 1, pid=work)["own"]
+    # The other kinds.
+    c.put("/api/people/1/told", json={"topic": "battery", "who": [jen]})
+    c.post("/api/points", json={"points": [], "battery": 50}, headers=phones["brad"]); c.post("/api/points", json={"points": [], "battery": 5}, headers=phones["brad"])
+    assert "low_battery" in [k for k, _ in got("jen")] and "low_battery" not in [k for k, _ in got("kaleb")]
+    assert topic(c, 1, "speed")["can"] == [jen]
+    c.put("/api/alerts", json={"battery": False}, headers=phones["jen"])
+    assert topic(c, 1, "battery")["muted"] == [jen]
+
+
+def test_map_layers(c):
+    import io
+    import httpx
+    from PIL import Image
+    asked, down = [], set()
+
+    def pic(size, color, kind):
+        out = io.BytesIO(); Image.new("RGB", size, color).save(out, kind); return out.getvalue()
+
+    def answer(q):
+        asked.append(str(q.url))
+        if any(d in str(q.url) for d in down):
+            return httpx.Response(500)
+        if "exportImage" in str(q.url):
+            return httpx.Response(200, content=pic((1024, 1024), "green", "JPEG"), headers={"content-type": "image/jpeg"})
+        if "nationalmap" in str(q.url):
+            return httpx.Response(200, content=pic((256, 256), "red", "JPEG"), headers={"content-type": "image/jpeg"})
+        if "own.test" in str(q.url):
+            return httpx.Response(200, content=pic((256, 256), "blue", "JPEG"), headers={"content-type": "image/jpeg"})
+        if "bad.test" in str(q.url):
+            return httpx.Response(200, text="<html>", headers={"content-type": "text/html"})
+        return httpx.Response(200, content=pic((256, 256), "white", "PNG"), headers={"content-type": "image/png"})
+    main.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    z, x, y = 18, 69000, 104000
+    color = lambda r: Image.open(io.BytesIO(r.content)).convert("RGB").getpixel((128, 128))
+    assert c.get(f"/tiles/{z}/{x}/{y}.png").headers["content-type"] == "image/png"  # what older apps ask for
+    down.add("exportImage")
+    r = c.get(f"/tiles/photo/{z}/{x}/{y}.png")
+    assert color(r)[0] > 200 and r.headers["x-tile"] == "draft" and "max-age=60" in r.headers["cache-control"]  # enlarged for now
+    down.clear(); main.maps.resting.clear()
+    r = c.get(f"/tiles/photo/{z}/{x}/{y}.png")
+    assert color(r)[1] > 100 and color(r)[0] < 40 and r.headers["x-tile"] == "final"
+    n = len(asked)
+    assert c.get(f"/tiles/photo/{z}/{x + 1}/{y}.png").status_code == 200 and len(asked) == n  # cut from the same photo
+    assert c.get(f"/tiles/hybrid/{z}/{x}/{y}.png").headers["content-type"] == "image/jpeg"
+    n = len(asked)
+    assert c.get(f"/tiles/hybrid/{z}/{x}/{y}.png").status_code == 200 and len(asked) == n
+    for bad in (f"nope/{z}/{x}/{y}", "photo/20/1/1", "photo/2/9/1"):
+        assert c.get(f"/tiles/{bad}.png").status_code == 404
+    assert c.put("/api/maps", json={"photo": "https://own.test/{z}/{x}"}).status_code == 400
+    assert c.put("/api/maps", json={"photo": "https://bad.test/{z}/{x}/{y}"}).status_code == 400
+    assert c.put("/api/maps", json={"photo": "https://own.test/{z}/{y}/{x}?key=SECRET", "photo_credit": "Own"}).status_code == 200
+    assert color(c.get(f"/tiles/photo/{z}/{x}/{y}.png"))[2] > 200
+    st = c.get("/api/state")
+    assert st.json()["config"]["photo_attribution"] == "Own" and "SECRET" not in st.text
+
+
+def visits(uid, lat, days, lon=-75.0):
+    for d in days:
+        main.db.run("INSERT INTO stops VALUES(?,?,?,?)", uid, int(time.time() * 1000) - d * 86_400_000, lat, lon)
+
+
+def test_place_suggestions(c):
+    sam, kid = (c.post("/api/people", json={"name": n} | k).json()["id"] for n, k in (("Sam", {}), ("Kid", {"child": True})))
+    s, k, brad = connect(c, sam), connect(c, kid), connect(c, 1)
+    main.db.run("INSERT INTO kv VALUES('stops_filled','1')")
+    for uid, phone in ((sam, s), (kid, k)):
+        visits(uid, 43.0, (3, 5))
+        report(c, phone, 43.0003, 12, 0)
+    main.minute(); main.minute()
+    g = c.get("/api/suggestions", headers=s).json()
+    assert len(g) == 1 and g[0]["visits"] == 3 and abs(g[0]["lat"] - 43) < .001
+    assert c.get("/api/suggestions", headers=k).json() == [] == c.get("/api/suggestions", headers=brad).json()  # children aren't asked, others don't see it
+    sync = lambda: c.post("/api/points", json={"points": []}, headers=s).json()["suggestions"]
+    assert len(sync()) == 1
+    assert c.post(f"/api/suggestions/{g[0]['id']}", json={"answer": "no"}, headers=brad).status_code == 404
+    c.post(f"/api/suggestions/{g[0]['id']}", json={"answer": "seen"}, headers=s)
+    assert sync() == [] and len(c.get("/api/suggestions", headers=s).json()) == 1  # shown once, still listed under Places
+    c.post(f"/api/suggestions/{g[0]['id']}", json={"answer": "no"}, headers=s)
+    main.minute()
+    assert c.get("/api/suggestions", headers=s).json() == []  # never again for this spot
+    who = {p["id"]: p["suggest"] for p in c.get("/api/people").json()}
+    assert who[sam] and not who[kid]
+    assert c.put(f"/api/people/{kid}", json={"name": "Kid", "child": True, "suggest": True}).status_code == 200
+    main.minute()
+    assert len(c.get("/api/suggestions", headers=k).json()) == 1
+    c.post("/api/places", json={"name": "Karate", "lat": 43.0001, "lon": -75})
+    assert c.get("/api/suggestions", headers=k).json() == []  # it has a name now
+
+
+def test_suggestions_from_history(c):
+    """The first run after the update looks back, so nobody has to start over."""
+    sam = c.post("/api/people", json={"name": "Sam"}).json()["id"]
+    s = connect(c, sam)
+    for days in (4, 2):
+        report(c, s, 43, 15, days * 1440); report(c, s, 43.2, 3, days * 1440 - 60)
+    report(c, s, 43, 15, 0)
+    main.minute()
+    assert [g["visits"] for g in c.get("/api/suggestions", headers=s).json()] == [3]
+
+
+def test_home_assistant_may_show_pring(c):
+    code = c.post("/api/ha/pair-code", json={"origin": "https://x.test"}).json()["code"]
+    ha = {"Authorization": "Bearer " + c.post("/api/pair", json={"code": code, "kind": "ha"}).json()["token"]}
+    csp = lambda path="/": c.get(path).headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in csp() and c.get("/").headers["x-frame-options"] == "DENY"
+    assert c.put("/api/ha/frame", json={"origins": ["https://evil.test"]}).status_code == 403  # a person can't open it up
+    for bad in ("https://a.test; script-src *", "*", "https://*.test", "javascript:x"):
+        assert c.put("/api/ha/frame", json={"origins": [bad]}, headers=ha).status_code == 422
+    assert c.put("/api/ha/frame", json={"origins": ["https://ha.test:8123"]}, headers=ha).status_code == 200
+    assert csp().endswith("frame-ancestors https://ha.test:8123") and "x-frame-options" not in c.get("/").headers
+    assert "frame-ancestors 'none'" in csp("/api/state")
+    assert c.get("/api/people/1/told", headers=ha).status_code == 200
+    c.delete("/api/ha/connections/" + c.get("/api/ha/connections").json()[0]["id"])
+    assert "frame-ancestors 'none'" in csp()

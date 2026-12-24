@@ -51,6 +51,24 @@
     },
     "send_message": {
       "service": "mdi:message-text"
+    },
+    "who_is_told": {
+      "service": "mdi:account-question"
+    },
+    "set_alerts": {
+      "service": "mdi:bell-cog"
+    },
+    "add_place": {
+      "service": "mdi:map-marker-plus"
+    },
+    "update_place": {
+      "service": "mdi:map-marker-radius"
+    },
+    "remove_place": {
+      "service": "mdi:map-marker-remove"
+    },
+    "dismiss_suggestion": {
+      "service": "mdi:map-marker-off"
     }
   }
 }

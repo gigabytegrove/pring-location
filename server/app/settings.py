@@ -20,6 +20,8 @@ PUBLIC_URL = env("PRING_PUBLIC_URL").rstrip("/")
 TRUSTED_PROXIES = env("PRING_TRUSTED_PROXIES", "127.0.0.1")
 TILE_URL = env("PRING_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
 TILE_ATTRIBUTION = env("PRING_TILE_ATTRIBUTION", "© OpenStreetMap contributors")
+# Aerial photos: "usgs" (United States, public domain) or any {z}/{x}/{y} address. Settings, Maps in the web page wins over both of these.
+PHOTO_URL = env("PRING_PHOTO_URL", "") or "usgs"
 TILE_CACHE_DAYS = int(env("PRING_TILE_CACHE_DAYS", "30"))
 
 # Address search. Any Nominatim-compatible server; "off" removes the search box.
@@ -50,6 +52,7 @@ class Config(BaseModel):
     driving_reports: bool = True
     backup_hour: int = Field(3, ge=0, le=23)
     backup_keep: int = Field(14, ge=1, le=365)
+    suggest_visits: int = Field(3, ge=2, le=20)  # stops at the same unnamed spot before Pring suggests making it a place
     auto_update: bool = True  # phones install new versions of the app by themselves
     quick_messages: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(
         ["Pick me up", "Running late", "On my way", "Call me", "Yes", "No"], max_length=12)

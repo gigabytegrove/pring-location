@@ -16,7 +16,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import PringApi, PringAuthError, PringError
-from .const import DOMAIN, EVENT_ALERT, EVENT_PING, EVENT_PLACE, EVENT_SOS
+from .const import DOMAIN, EVENT_ALERT, EVENT_PING, EVENT_PLACE, EVENT_SOS, EVENT_SUGGESTION
 
 _LOGGER = logging.getLogger(__name__)
 ALERTS = ("low_battery", "quiet", "back", "location_off", "missing", "there", "checkin", "trip", "trip_end", "speed")
@@ -107,6 +107,10 @@ class PringCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             e = msg["event"]
             self.hass.bus.async_fire(EVENT_ALERT, {"person": e["name"], "person_id": e["user_id"], "kind": e["kind"], "value": e["value"],
                                                    "place": e.get("place") or e.get("note"), "message": e.get("note") if e["kind"] == "checkin" else None})
+        elif kind == "suggest" and msg["suggestion"]:
+            g = msg["suggestion"]
+            self.hass.bus.async_fire(EVENT_SUGGESTION, {"person": g["name"], "person_id": g["user_id"], "suggestion": g["id"], "visits": g["visits"],
+                                                        "latitude": g["lat"], "longitude": g["lon"], "address": g["address"]})
         elif kind == "ping_update" and msg["ping"]["answered"]:
             p = old["people"].get(msg["ping"]["to_user"], {})
             self.hass.bus.async_fire(EVENT_PING, {"person": p.get("name"), "person_id": msg["ping"]["to_user"],

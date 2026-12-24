@@ -58,6 +58,11 @@ object Net {
         if (!r.isSuccessful) throw HttpError(r.code, detail(r.body?.string()) ?: "The server answered with an error (${r.code})")
         r.body!!.bytes()
     }
+    /** A map square, and whether it is only a stand-in until the server has the sharp one. */
+    fun tile(server: String, token: String?, path: String): Pair<ByteArray, Boolean> = http.newCall(request(server, token, path).build()).execute().use { r ->
+        if (!r.isSuccessful) throw HttpError(r.code, "No map square (${r.code})")
+        r.body!!.bytes() to (r.header("X-Tile") == "draft")
+    }
     private fun detail(text: String?) = try { JSONObject(text.orEmpty()).let { j -> j.optJSONArray("detail")?.optJSONObject(0)?.optString("msg") ?: j.optString("detail") }.takeIf { it.isNotEmpty() } } catch (_: JSONException) { null }
 
     fun send(server: String, token: String?, method: String, path: String, body: JSONObject?): JSONObject {

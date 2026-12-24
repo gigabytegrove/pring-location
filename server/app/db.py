@@ -19,6 +19,14 @@ CREATE TABLE IF NOT EXISTS users(
 CREATE TABLE IF NOT EXISTS tokens(
   hash TEXT PRIMARY KEY, kind TEXT NOT NULL, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   label TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER);
+CREATE TABLE IF NOT EXISTS told(  -- an admin's choice of who hears what about whom. No row: the usual
+  target INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, viewer INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  topic TEXT NOT NULL, place_id INTEGER NOT NULL DEFAULT 0, allow INTEGER NOT NULL, PRIMARY KEY(target, viewer, topic, place_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS stops(  -- longer stops at spots without a name
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, start INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, PRIMARY KEY(user_id, start)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS suggestions(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, ts INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
+  visits INTEGER NOT NULL, delivered INTEGER, answer TEXT);
 CREATE TABLE IF NOT EXISTS browsers(
   hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, last_used INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS access_log(
@@ -211,6 +219,7 @@ class DB:
                                   ("users", "speed_limit", "REAL"), ("users", "off_until", "TEXT NOT NULL DEFAULT ''"),
                                   ("sos", "reason", "TEXT NOT NULL DEFAULT 'help'"), ("tokens", "ip", "TEXT NOT NULL DEFAULT ''"),
                                   # Two-step sign-in: the secret, one being set up, the last code used, and hashes of the recovery codes.
+                                  ("users", "suggest", "INTEGER"),  # NULL: adults in the family, yes
                                   ("users", "totp", "TEXT"), ("users", "totp_new", "TEXT"), ("users", "totp_step", "INTEGER NOT NULL DEFAULT 0"),
                                   ("users", "recovery", "TEXT NOT NULL DEFAULT '[]'")):
             if name not in columns(table):

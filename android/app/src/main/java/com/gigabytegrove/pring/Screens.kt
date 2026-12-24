@@ -100,6 +100,7 @@ class MainActivity : Screen() {
         i.getStringExtra("ping")?.let { Notify.pingDone(it); Engine.answerPing(it); i.removeExtra("ping") }
         i.getStringExtra("open")?.let { opening = it; i.removeExtra("open") }
         if (i.hasExtra("person")) { opening = org.json.JSONArray().put("person").put(i.getIntExtra("person", 0)); i.removeExtra("person") }
+        if (i.hasExtra("suggest")) { val g = i.getLongExtra("suggest", 0); Notify.suggestDone(g); opening = org.json.JSONArray().put("suggest").put(g); i.removeExtra("suggest") }
         go()
         if (i.action == ASK_HELP) { i.action = null; help() }
     }
@@ -145,7 +146,7 @@ class MainActivity : Screen() {
     private fun status() = JSONObject().put("server", Engine.store.server).put("version", Ui.name).put("text", TrackerService.statusText(this))
         .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null).put("updating", Updater.report())
         .put("nav", Engine.store.nav && Navigation.allowed(this)).put("widgets", android.appwidget.AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported)
-        .put("tones", true).put("crash", Engine.store.crash).put("hide", Engine.store.hideNote).put("hide_ok", Access.quiet(this)).put("motion", Motion.possible(this))
+        .put("tones", true).put("layers", true).put("crash", Engine.store.crash).put("hide", Engine.store.hideNote).put("hide_ok", Access.quiet(this)).put("motion", Motion.possible(this))
         .put("contacts", org.json.JSONArray(Texting.contacts().map { it.getString("name") }))
 
     private fun app(q: JSONObject) {
@@ -205,7 +206,7 @@ class MainActivity : Screen() {
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature") // runs only the pages packed into this app; the feature is checked first
     private fun setUpWeb() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) { b.web.isVisible = false; b.old.isVisible = true; return }
-        b.web.settings.apply { javaScriptEnabled = true; allowFileAccess = false; allowContentAccess = false }
+        b.web.settings.apply { javaScriptEnabled = true; domStorageEnabled = true /* remembers the kind of map */; allowFileAccess = false; allowContentAccess = false }
         b.web.setBackgroundColor(getColor(R.color.ground))
         WebViewCompat.addWebMessageListener(b.web, "pringNative", setOf(HOME)) { _, m, _, isMain, reply ->
             if (!isMain) return@addWebMessageListener
@@ -254,8 +255,8 @@ class MainActivity : Screen() {
                     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"), html.byteInputStream())
             }
             if (path.startsWith("/static/")) return WebResourceResponse(TYPES[path.substringAfterLast('.')] ?: "application/octet-stream", null, Ui.open(this, path.removePrefix("/static/")))
-            TILE.matchEntire(path)?.destructured?.let { (z, x, y) ->
-                return WebResourceResponse("image/png", null, Later { Engine.bridge.tile(Engine.tiles, z.toInt(), x.toInt(), y.toInt()) ?: ByteArray(0) })
+            TILE.matchEntire(path)?.destructured?.let { (layer, z, x, y) ->
+                return WebResourceResponse(if (layer.isEmpty()) "image/png" else "image/jpeg", null, Later { Engine.bridge.tile(Engine.tiles, z.toInt(), x.toInt(), y.toInt(), layer) ?: ByteArray(0) })
             }
             if (PHOTO.matches(path)) return WebResourceResponse("image/jpeg", null, Later { Engine.bridge.photo(path.removePrefix("/api/")) ?: ByteArray(0) })
         } catch (e: IOException) { android.util.Log.w("Pring", "Missing $path", e) }
@@ -300,7 +301,7 @@ class MainActivity : Screen() {
         const val ASK_HELP = "com.gigabytegrove.pring.ASK_HELP"
         private const val HOME = "https://appassets.androidplatform.net" // reserved by Google for pages inside apps; never on the internet
         private val RETRY = Any()
-        private val TILE = Regex("/tiles/(\\d{1,2})/(\\d{1,7})/(\\d{1,7})\\.png")
+        private val TILE = Regex("/tiles/(photo/|hybrid/|)(\\d{1,2})/(\\d{1,7})/(\\d{1,7})\\.png")
         private val PHOTO = Regex("/api/people/\\d+/photo/\\w+")
         private val TYPES = mapOf("js" to "text/javascript", "css" to "text/css", "svg" to "image/svg+xml", "png" to "image/png", "woff2" to "font/woff2")
     }

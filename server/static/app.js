@@ -553,7 +553,7 @@ function drawHead() {
       !p.paired && canConnect(p) && key(h('button.ping', { onclick: run(() => connectPhone(p)) }, icon('phone'), 'Connect phone'), 'connect'),
       p.fix && key(h('a.btn.go', { href: `https://www.google.com/maps/dir/?api=1&destination=${p.fix.lat},${p.fix.lon}`, target: '_blank', rel: 'noopener noreferrer' }, icon('go'), 'Directions'), 'dir'),
       p.fix && p.spot?.kind === 'stop' && S.role !== 'friend' && key(h('button', { onclick: () => startDraft({ name: '', lat: p.fix.lat, lon: p.fix.lon, radius: 100 }) }, icon('save'), 'Save as a place'), 'save')),
-    p.trip && h('.tripbox', { style: { '--c': p.color } }, icon('go'), h('span', {}, h('strong', {}, tripText(p.trip)), h('small', {}, [p.trip.left_m && `${far(p.trip.left_m)} to go`, p.trip.eta_from === 'navigation' ? `from ${p.trip.app || 'navigation'}` : p.trip.eta && 'estimated from distance and speed'].filter(Boolean).join(', ')))),
+    !p.trip ? '' : h('.tripbox', { style: { '--c': p.color } }, icon('go'), h('span', {}, h('strong', {}, tripText(p.trip)), h('small', {}, [p.trip.left_m && `${far(p.trip.left_m)} to go`, p.trip.eta_from === 'navigation' ? `from ${p.trip.app || 'navigation'}` : p.trip.eta && 'estimated from distance and speed'].filter(Boolean).join(', ')))),
     h('dl.facts', { style: { '--c': p.color } }, h('.lead', {}, h('dt', {}, stay ? `Since ${now() - p.spot.since < 72e6 ? clock(p.spot.since) : dayClock(p.spot.since)}` : 'Right now'), h('dd', {}, place, stay && h('small', {}, span((p.local ? now() : ref()) - p.spot.since)))),
       p.fix && !stay && p.fix.speed != null && h('', {}, h('dt', {}, 'Speed'), h('dd', {}, speed(isStale(p) ? 0 : p.fix.speed))),
       p.fix && h('', {}, h('dt', {}, 'Accurate to'), h('dd', {}, far(p.fix.acc ?? 0))),
@@ -583,7 +583,15 @@ function follow(p) {
 function drawTrail() {
   trail.clearLayers();
   const p = who(S.sel), c = p.color; let run = [], lines = [run], prev;
-  for (const [t, la, lo] of S.hist.points) { if (prev && t - prev > 6e5) lines.push(run = []); run.push([la, lo]); prev = t; }
+  /* GPS wanders a little while someone stays put. That is not movement, so a stay is one point and only trips are lines. */
+  const stays = S.hist.segments.filter(s => s.kind === 'stay'); let i = 0, at = null;
+  for (const [t, la, lo] of S.hist.points) {
+    while (i < stays.length && segEnd(stays[i]) < t) i++;
+    const s = stays[i]?.start <= t ? stays[i] : null;
+    if (prev && t - prev > 6e5 && !(s && s === at)) lines.push(run = []);
+    if (!s) run.push([la, lo]); else if (s !== at || !run.length) run.push([s.lat, s.lon]);
+    at = s; prev = t;
+  }
   for (const l of lines) if (l.length > 1) { L.polyline(l, { color: '#fff', weight: 9, opacity: .9, interactive: false }).addTo(trail); L.polyline(l, { color: c, weight: 4, interactive: false }).addTo(trail); }
   for (const s of S.hist.segments) if (s.kind === 'stay') L.circleMarker([s.lat, s.lon], { radius: 8, color: '#fff', weight: 3, fillColor: c, fillOpacity: 1 })
     .bindTooltip(h('span', {}, `${s.name || 'Stop'}, ${span(segEnd(s) - s.start)}`)).on('click', () => scrubTo(s.start)).addTo(trail);
@@ -707,8 +715,9 @@ function jump(ts) {
 function whereAt(ts) {
   const pts = S.hist.points; let lo = 0, hi = pts.length;
   while (lo < hi) { const m = lo + hi >> 1; pts[m][0] <= ts ? lo = m + 1 : hi = m; }
-  const a = pts[lo - 1], b = pts[lo];
+  const a = pts[lo - 1], b = pts[lo], s = segAt(ts);
   if (!a) return null;
+  if (s?.kind === 'stay') return { lat: s.lat, lon: s.lon, at: ts, speed: 0 };
   if (!b || b[0] - a[0] > 6e5) return { lat: a[1], lon: a[2], at: a[0], old: ts - a[0] > 6e4, speed: a[4] };
   const k = (ts - a[0]) / (b[0] - a[0]);
   return { lat: a[1] + (b[1] - a[1]) * k, lon: a[2] + (b[2] - a[2]) * k, at: ts, speed: a[4] };
@@ -855,7 +864,7 @@ function personForm(u, users = [], friend = u?.role === 'friend') {
     b.color = look.color; const fresh = look.avatar.startsWith('photo') && look.photo; if (!fresh) b.avatar = look.avatar;
     try { const r = await api('people' + (u ? '/' + u.id : ''), u ? 'PUT' : 'POST', b); if (fresh) await sendPhoto(u ? u.id : r.id, look); dlg.close(); drawPanel(); if (!u) await connectPhone({ id: r.id, name: b.name }, friend); } catch (x) { err.textContent = x.message; }
   } }, h('label', {}, 'Name', h('input', { name: 'name', required: true, maxLength: 40, value: u?.name || '', autocomplete: 'off' })),
-    h('label', {}, 'Mobile number', h('input', { name: 'number', type: 'tel', value: u?.number || '', maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'off' }), h('small', {}, 'Gets a text if someone calls for help and the server can’t be reached.')),
+    h('label', {}, 'Mobile number', h('input', { name: 'number', type: 'tel', value: u?.number || '', maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'off' }), h('small', {}, 'So the family can text them with one tap if the server can’t be reached.')),
     u?.id !== S.me.id && tabs, childBox, limit, links, lookPicker(u || {}, look), login, adminBox, err,
     h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, u ? 'Save' : friend ? 'Create invitation' : 'Add person'))),
     u && (u.id !== S.me.id || who(u.id)?.paired) && h('.row.risky', {}, who(u.id)?.paired && h('button.danger', { onclick: run(() => dropPhone(u)) }, 'Disconnect phone'), u.id !== S.me.id && h('button.danger', { onclick: run(() => dropPerson(u)) }, 'Delete person'))));
@@ -941,7 +950,7 @@ const SECTIONS = {
     const p = who(S.me.id), mine = await api('alerts'), err = h('p.err');
     return [line('My icon', null, h('.dot', { style: { '--c': p.color } }, portrait(p)), h('button', { onclick: lookForm }, 'Change')),
       h('form.fields', { onsubmit: async e => { e.preventDefault(); try { await api('alerts', 'PUT', { number: e.target.number.value.trim() }); err.textContent = ''; toast('Number saved'); } catch (x) { err.textContent = x.message; } } },
-        field('My mobile number', 'Family phones text it if someone calls for help and the server can’t be reached.', h('input', { name: 'number', type: 'tel', value: mine.number, maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'tel' })), err, h('.savebar', {}, h('button', { type: 'submit' }, 'Save number')))];
+        field('My mobile number', 'So your family can text you with one tap if they need help and the server can’t be reached.', h('input', { name: 'number', type: 'tel', value: mine.number, maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'tel' })), err, h('.savebar', {}, h('button', { type: 'submit' }, 'Save number')))];
   } },
   alerts: { title: 'Alerts', icon: 'bell', about: 'Arrivals, trips, speed, batteries', when: () => true, async view() {
     const mine = await api('alerts'), list = S.grown ? await api('routines') : [], pref = k => v => api('alerts', 'PUT', { [k]: v });
@@ -957,13 +966,9 @@ const SECTIONS = {
       h('.people', {}, S.places.map(p => { const n = mine.watches.filter(w => w.place_id === p.id).map(w => who(w.target)?.name).filter(Boolean); return h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)), h('span.who', {}, h('strong', {}, p.name), h('span.fresh', {}, n.length ? n.join(', ') : 'No alerts')), h('button', { onclick: run(() => placeAlerts(p)) }, 'Choose')); })),
       !S.places.length && h('p.soft', {}, 'No places yet. Add one under Places.')];
   } },
-  safety: { title: 'Safety and trips', icon: 'shield', about: 'Trip mode, texting for help, crashes', when: () => native, async view() {
+  safety: { title: 'Safety and trips', icon: 'shield', about: 'Crash detection, automatic trip mode', when: () => native, async view() {
     const st = S.phone = await usesPhone('status');
-    const todo = (on, ok, name) => on && !ok && line('One step left', `Android has to allow ${name}`, h('button.ping', { onclick: run(() => usesPhone('permissions')) }, 'Finish setup'));
-    return [toggle('Trip mode from navigation', 'When Google Maps is guiding you, share your arrival time with your family. Android calls this notification access. Pring only looks at navigation apps.', st.nav, async v => { const r = await usesPhone('navigation', { on: v }); if (r.settings) toast('Turn on Pring in the list that opened'); }),
-      todo(st.nav, st.nav_ok, 'notification access'),
-      st.texts && toggle('Text my family if a call for help can’t get through', st.contacts.length ? `If the server doesn't answer within 20 seconds, this phone texts ${st.contacts.join(', ')} with your position. Your carrier may charge for texts.` : 'Nobody has saved a mobile number yet. Each person adds theirs under Settings, Me.', st.sms, async v => { const r = await usesPhone('sms', { on: v }); if (v && !r.sms) throw new Error('Android didn’t allow texting. You can still send the text by hand from the help screen.'); }),
-      st.texts && todo(st.sms, st.sms_ok, 'texting'),
+    return [toggle('Automatic trip mode', 'Shares your arrival time by itself when Google Maps is guiding you. Off unless you want it: Android can only do this with notification access, and warns about that. On my way does the same without it.', st.nav, async v => { const r = await usesPhone('navigation', { on: v }); if (r.settings) toast('Turn on Pring in the list that opened'); }),
       toggle('Crash detection (experimental)', 'While driving, watches for a hard impact followed by a stop. The phone then sounds an alarm for 30 seconds, and calls your family for help unless you say you’re OK.', st.crash, v => usesPhone('crash', { on: v })),
       h('p.warn', {}, 'Crash detection can miss real crashes and react to a dropped phone. It never contacts emergency services. Don’t rely on it.'),
       !st.motion && h('p.err', {}, 'This phone has no motion sensor, so crash detection can’t work on it.')];

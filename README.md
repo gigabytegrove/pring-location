@@ -23,7 +23,7 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 - **Ping:** a button on every family member's card. It rings a person's phone, fetches a fresh location, and shows when they answer
 - **Call for help:** a small SOS button, then one confirmation you hold for two seconds. In the app and in the browser. Sounds an alarm on every other phone, even on silent, until someone reacts
 - **Alerts:** know when someone arrives or leaves, when a phone is almost empty, and when one goes silent
-- **Texts for help:** if the server can't be reached, the phone can text your family instead
+- **Texts for help:** if the server can't be reached, one tap opens a text to your family with your position
 - **Driving reports:** distance, top speed, hard brakes and fast starts, for each trip
 - **Crash detection (experimental)**
 - **15-second updates,** changed on the server and applied to phones within moments
@@ -42,7 +42,7 @@ Open `http://your-server:8420`, enter the setup code, and create your admin acco
 
 1. **Add a person** for each family member.
 2. **Connect phone** shows a QR code. Scan it with the phone's camera: the page it opens installs the app and connects it.
-3. In the app, go through the setup list. Location must be **Allow all the time**. Features are on by default; one you turn off in Pring's settings leaves the list.
+3. Say yes to the questions Android asks, one after another: location, notifications, **Allow all the time**, and running in the background. That is everything sharing needs. Letting Pring install its own updates is asked once, when the first update arrives.
 
 The app builds on x86-64 Linux; Google does not publish the Android build tools for ARM Linux.
 
@@ -79,7 +79,7 @@ Open `http://your-server:8420/manage` for people, phones, tracking, Home Assista
 
 **Low battery and silent phones.** You're told when a phone drops to 15%, and when one hasn't reported for an hour or has location turned off. Change both limits under **Settings, Tracking**.
 
-**Texting for help.** Each person saves a mobile number under **Settings, Me**. The app asks for permission to text during setup; turn it off under **Settings, Safety and trips**. If the server hasn't answered a call for help within 20 seconds, the phone texts the family with its last position. The text goes to everyone who saved a number and is allowed to see that person, including children and friends. Without the permission, the help screen has a button that opens your messaging app with the text filled in. Android may block the permission for apps from outside a store: open the app's page in Android settings, tap the three dots, and choose **Allow restricted settings**.
+**Texting for help.** Each person saves a mobile number under **Settings, Me**. The help screen then has a button that opens your messaging app with your position filled in, to everyone who saved a number and is allowed to see you. You press Send. Pring doesn't text by itself: Android treats that permission as a scam risk for apps from outside a store.
 
 **Driving reports** are on each person's page. They and top speeds are for family only: friends can't see them, the family doesn't get them about friends, and a friend's phone doesn't collect them. Hard brakes and fast starts come from GPS speed, so they are estimates, and the app can't tell a driver from a passenger. Turn them off under **Settings, Tracking**.
 
@@ -91,9 +91,9 @@ Open `http://your-server:8420/manage` for people, phones, tracking, Home Assista
 
 **Trips.** Press **On my way** and choose a place or address. Everyone who can see you gets your arrival time on the map, and is told when you arrive. Friends see the time but not where you're going. The time is an estimate from distance and speed, unless navigation knows better:
 
-- Allow **Trip mode** in the app's setup list. When Google Maps starts guiding you, trip mode starts by itself with Google's arrival time. Google Maps doesn't tell other apps the destination or the route, so Pring shows the time only.
+- Optional: turn on **Automatic trip mode** under **Settings, Safety and trips**. When Google Maps starts guiding you, trip mode starts by itself with Google's arrival time. Google Maps doesn't tell other apps the destination or the route, so Pring shows the time only.
 - Waze often doesn't put its arrival time where other apps can read it. Start with **On my way** in Pring and choose Waze there; Pring then knows the destination and estimates the time.
-- Android calls this notification access and warns about it. Pring looks only at the navigation apps listed in `Navigation.kt`, and keeps only the arrival time and distance. If Android blocks it for an app from outside a store, use **Allow restricted settings** as described above.
+- Android calls this notification access and warns about it. Pring looks only at the navigation apps listed in `Navigation.kt`, and keeps only the arrival time and distance. If Android blocks it for an app from outside a store, open the app's page in Android settings, tap the three dots, and choose **Allow restricted settings**.
 
 **Ring on silent** is on each person's page. The phone rings at full alarm volume for up to two minutes, with your message on the screen, until someone answers or you stop it. To find your own phone, open your own page in a browser. Friends can't use it. A phone set to total silence, with alarms blocked too, stays quiet.
 
@@ -189,12 +189,12 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 
 **Renaming.** Set `PRING_NAME`, then rebuild both the server and the APK. Phones and data carry over.
 
-**The "Sharing your location" notification.** Android requires one while an app shares location in the background, and only you can hide it: choose **Hide** in the app's setup list and turn off the switch. Sharing keeps working. On Android 13 and newer you can also just swipe it away, until the phone restarts or the app updates.
+**The "Sharing your location" notification.** Android requires one while an app shares location in the background, and only you can hide it: tap the notification and turn off the switch. Sharing keeps working. On Android 13 and newer you can also just swipe it away, until the phone restarts or the app updates.
 
 ## Know the limits
 
 - A call for help alerts the other connected phones and Home Assistant. **It does not contact emergency services.** The screen offers a button to call them.
-- It needs your server and the phone's data connection. If either is down, the app says it has not been sent, keeps trying, and texts your family if you allowed that. A text needs mobile signal.
+- It needs your server and the phone's data connection. If either is down, the app says it has not been sent, keeps trying, and offers a ready-made text to your family. After a suspected crash nobody may be there to send it.
 - Crash detection can miss real crashes and react to a dropped phone. Don't rely on it.
 - Some phone makers, notably Samsung, Xiaomi and OnePlus, stop background apps despite Android's setting. If updates stop, look for the phone's own battery settings and exempt the app.
 - A connected phone can't change server settings without an admin's password.
@@ -209,7 +209,7 @@ Tracking settings are under **Settings, Tracking** in the web UI: update interva
 
 This pulls the newest version, rebuilds the app if it changed, and restarts the server. Existing data is upgraded on first start.
 
-**Phones update themselves.** Each one hears about a new build within seconds, downloads it on Wi-Fi (or on mobile data after a day), and installs it once the app is closed and nobody is calling for help. It needs **Update by itself** allowed in the app's setup list. On Android 12 and newer this is silent; older versions show a notification to tap. Turn it off for everyone under **Settings, Tracking**. 
+**Phones update themselves.** Each one hears about a new build within seconds, downloads it on Wi-Fi (or on mobile data after a day), and installs it once the app is closed and nobody is calling for help. It asks once for permission to install them. On Android 12 and newer this is silent; older versions show a notification to tap. Turn it off for everyone under **Settings, Tracking**. 
 
 **Force an update.** Under **Settings, Family and friends**, click someone's phone, then **Force update**. The phone starts at once, on mobile data and with the app open too; only a call for help comes first. A phone that is offline gets the request when it's back. The same window says what is in the way: a missing permission, a tap Android wants, or the reason an install failed. **Update by itself** must still be allowed on the phone. Apps older than 1.5.1 can't report back, and still need Wi-Fi and the app closed. If one stays behind, open `/download/pring.apk` at your server's address in the phone's browser and install it over the old app.
 

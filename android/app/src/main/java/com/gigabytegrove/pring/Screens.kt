@@ -23,7 +23,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
-import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
@@ -135,16 +135,10 @@ class MainActivity : Screen() {
 
     // ---- what the settings pages ask the phone itself to do
 
-    private var smsAsked: Int? = null
-    private val smsAsk = registerForActivityResult(RequestPermission()) { ok ->
-        Engine.store.sms = ok
-        smsAsked?.let { tell(JSONObject().put("id", it).put("data", JSONObject().put("sms", ok))) }; smsAsked = null
-    }
-
     private fun status() = JSONObject().put("server", Engine.store.server).put("version", BuildConfig.VERSION_NAME).put("text", TrackerService.statusText(this))
         .put("problem", Engine.lastError != null).put("missing", Access.missing(this)).put("update", Updater.waiting != null).put("updating", Updater.report())
-        .put("nav", Engine.store.nav).put("nav_ok", Navigation.allowed(this)).put("widgets", android.appwidget.AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported)
-        .put("crash", Engine.store.crash).put("sms", Engine.store.sms).put("sms_ok", Texting.allowed(this)).put("texts", Access.canText(this)).put("hide", Engine.store.hideNote).put("hide_ok", Access.quiet(this)).put("motion", Motion.possible(this))
+        .put("nav", Engine.store.nav && Navigation.allowed(this)).put("widgets", android.appwidget.AppWidgetManager.getInstance(this).isRequestPinAppWidgetSupported)
+        .put("crash", Engine.store.crash).put("hide", Engine.store.hideNote).put("hide_ok", Access.quiet(this)).put("motion", Motion.possible(this))
         .put("contacts", org.json.JSONArray(Texting.contacts().map { it.getString("name") }))
 
     private fun app(q: JSONObject) {
@@ -166,11 +160,6 @@ class MainActivity : Screen() {
             "permissions" -> { startActivity(Intent(this, PhoneActivity::class.java)); answer() }
             "sounds" -> { try { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) } catch (_: ActivityNotFoundException) { }; answer() }
             "crash" -> { Engine.store.crash = on; answer() }
-            "sms" -> when {
-                !on -> { Engine.store.sms = false; answer(JSONObject().put("sms", false)) }
-                Texting.allowed(this) -> { Engine.store.sms = true; answer(JSONObject().put("sms", true)) }
-                else -> { smsAsked = id; smsAsk.launch(Manifest.permission.SEND_SMS) }
-            }
             "navigation" -> { Engine.store.nav = on; val ask = on && !Navigation.allowed(this); if (ask) navigationSettings(); answer(JSONObject().put("settings", ask)) }
             "hide" -> { Engine.store.hideNote = on; val ask = on != Access.quiet(this); if (ask) try { startActivity(Notify.trackingSettings(this)) } catch (_: ActivityNotFoundException) { }; answer(JSONObject().put("settings", ask)) }
             "widget" -> { android.appwidget.AppWidgetManager.getInstance(this).requestPinAppWidget(android.content.ComponentName(this, Widget::class.java), null, null); answer() }
@@ -317,23 +306,51 @@ class PairActivity : Screen() {
     }
     private fun done() {
         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        startActivity(Intent(this, PhoneActivity::class.java)); finish()
+        startActivity(Intent(this, PhoneActivity::class.java).putExtra("go", true)); finish()
     }
     private fun error(t: String) { b.error.text = t; b.error.isVisible = true }
 }
 
-/** Everything Android has to allow, with one button for each thing still missing. */
+/** Gets this phone ready with one button: Android's own questions come one after another. Then shows how it is set up. */
 class PhoneActivity : Screen() {
     private lateinit var b: ActivityPhoneBinding
-    private val locationAsk = registerForActivityResult(RequestMultiplePermissions()) { if (!Access.fineLocation(this)) openSettings(); draw() }
-    private val backgroundAsk = registerForActivityResult(RequestPermission()) { if (!it) openSettings(); draw() }
-    private val textAsk = registerForActivityResult(RequestPermission()) { if (!it) openSettings(); draw() }
-    private val notifyAsk = registerForActivityResult(RequestPermission()) { if (!it) openSettings(); draw() }
+    private val main = Handler(Looper.getMainLooper())
+    private var asked: Access.Step? = null
+    /** Android stops asking after a "no", so the next press has to lead to its settings instead. */
+    private var refused = false
+    private var straightOn = false
+    private val ask = registerForActivityResult(RequestMultiplePermissions()) { answered() }
+    private val visit = registerForActivityResult(StartActivityForResult()) { main.postDelayed(::answered, 300) } // some phones save the answer a moment late
+
+    private fun answered() {
+        if (isDestroyed) return
+        val s = asked ?: return draw(); asked = null
+        if (Access.done(this, s)) { refused = false; next() } else { refused = true; draw() }
+    }
+
+    @SuppressLint("BatteryLife", "InlinedApi")
+    private fun next() {
+        val s = Access.next(this)
+        if (s == null) { draw(); if (straightOn) finish(); return }
+        asked = s; val pkg = "package:$packageName".toUri()
+        when {
+            refused && s != Access.Step.BATTERY && s != Access.Step.SCREEN -> { hint(s); open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
+            s == Access.Step.LOCATION -> ask.launch(listOfNotNull(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null).toTypedArray())
+            s == Access.Step.NOTIFY -> if (Build.VERSION.SDK_INT >= 33) ask.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) else open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            s == Access.Step.ALWAYS -> { hint(s); ask.launch(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION)) }
+            s == Access.Step.BATTERY -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg))
+            else -> open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg))
+        }
+    }
+    private fun hint(s: Access.Step) = android.widget.Toast.makeText(this, if (s == Access.Step.NOTIFY) R.string.hint_notify else R.string.hint_always, android.widget.Toast.LENGTH_LONG).show()
+    private fun open(i: Intent) { try { visit.launch(i) } catch (_: ActivityNotFoundException) { visit.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri())) } }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         b = ActivityPhoneBinding.inflate(layoutInflater); show(b.root)
         b.back.setOnClickListener { finish() }
+        b.allow.setOnClickListener { next() }
+        if (s == null && intent.getBooleanExtra("go", false)) { straightOn = true; b.root.post { next() } }
         b.address.setOnClickListener { changeAddress() }
         b.disconnect.setOnClickListener {
             MaterialAlertDialogBuilder(this).setTitle(R.string.disconnect_title).setMessage(R.string.disconnect_message)
@@ -360,39 +377,35 @@ class PhoneActivity : Screen() {
 
     override fun onResume() { super.onResume(); if (Engine.store.paired && Access.fineLocation(this)) TrackerService.start(this, visible = true) }
 
-    @SuppressLint("BatteryLife", "InlinedApi")
     override fun draw() {
         val s = Engine.store
         if (!s.paired) { finish(); return }
+        val left = Access.missing(this)
         b.who.text = getString(R.string.shares_as, s.person, s.server)
         b.state.text = TrackerService.statusText(this)
-        val pkg = "package:$packageName".toUri()
-        row(b.location, R.drawable.ic_pin, R.string.p_location, R.string.p_location_why, Access.fineLocation(this)) { locationAsk.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
-        row(b.always, R.drawable.ic_clock, R.string.p_always, R.string.p_always_why, Access.background(this), Access.fineLocation(this)) { backgroundAsk.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) }
-        row(b.notify, R.drawable.ic_bell, R.string.p_notify, R.string.p_notify_why, Access.notifications(this)) { if (Build.VERSION.SDK_INT >= 33) notifyAsk.launch(Manifest.permission.POST_NOTIFICATIONS) else openSettings() }
-        row(b.battery, R.drawable.ic_battery, R.string.p_battery, R.string.p_battery_why, Access.battery(this)) { go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg)) }
-        row(b.screen, R.drawable.ic_phone, R.string.p_screen, R.string.p_screen_why, Access.fullScreen(this)) { go(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, pkg)) }
-        row(b.update, R.drawable.ic_update, R.string.p_update, R.string.p_update_why, Access.install(this)) { go(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkg)) }
-        b.version.text = getString(if (Updater.waiting != null) R.string.version_waiting else R.string.version, BuildConfig.VERSION_NAME)
-        b.texts.root.isVisible = s.sms && Access.canText(this); b.trips.root.isVisible = s.nav; b.hide.root.isVisible = s.hideNote
-        row(b.hide, R.drawable.ic_bell, R.string.p_hide, R.string.p_hide_why, Access.quiet(this)) { go(Notify.trackingSettings(this)) }
-        row(b.texts, R.drawable.ic_phone, R.string.p_texts, R.string.p_texts_why, Texting.allowed(this)) { textAsk.launch(Manifest.permission.SEND_SMS) }
-        row(b.trips, R.drawable.ic_go, R.string.p_trips, R.string.p_trips_why, Navigation.allowed(this)) { navigationSettings() }
+        b.heading.setText(if (left > 0) R.string.setup_title else R.string.this_phone)
+        b.progress.text = if (left == 0) getString(R.string.all_allowed) else if (refused) getString(R.string.setup_refused) else getString(R.string.setup_text)
+        b.allow.isVisible = left > 0; b.allow.setText(if (left == Access.Step.entries.size) R.string.setup_go else R.string.setup_continue)
+        step(b.location, R.drawable.ic_pin, R.string.p_location, R.string.p_location_why, Access.fineLocation(this))
+        step(b.notify, R.drawable.ic_bell, R.string.p_notify, R.string.p_notify_why, Access.notifications(this))
+        step(b.always, R.drawable.ic_clock, R.string.p_always, R.string.p_always_why, Access.background(this))
+        step(b.battery, R.drawable.ic_battery, R.string.p_battery, R.string.p_battery_why, Access.battery(this))
+        step(b.screen, R.drawable.ic_phone, R.string.p_screen, R.string.p_screen_why, Access.fullScreen(this))
+        // Nothing below matters for a first start.
+        b.more.isVisible = left == 0
+        step(b.update, R.drawable.ic_update, R.string.p_update, R.string.p_update_why, Access.install(this)) { open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:$packageName".toUri())) }
+        step(b.hide, R.drawable.ic_bell, R.string.p_hide, R.string.p_hide_why, Access.quiet(this)) { open(Notify.trackingSettings(this)) }
         b.hide.fix.setText(R.string.hide); b.hide.ok.setText(R.string.hidden)
-        val left = Access.missing(this); val total = Access.total(this)
-        b.progress.text = if (left == 0) getString(R.string.all_allowed) else getString(R.string.progress, total - left, total)
-        b.back.setText(if (Access.all(this)) R.string.open_map else R.string.later)
+        b.version.text = getString(if (Updater.waiting != null) R.string.version_waiting else R.string.version, BuildConfig.VERSION_NAME)
+        b.back.setText(if (left == 0) R.string.open_map else R.string.later)
     }
 
-    private fun row(r: RowAccessBinding, icon: Int, title: Int, why: Int, ok: Boolean, enabled: Boolean = true, fix: () -> Unit) {
+    private fun step(r: RowAccessBinding, icon: Int, title: Int, why: Int, ok: Boolean, fix: (() -> Unit)? = null) {
         r.icon.setImageResource(if (ok) R.drawable.ic_check else icon); r.icon.setBackgroundResource(if (ok) R.drawable.bubble_ok else R.drawable.bubble)
         r.icon.setColorFilter(if (ok) android.graphics.Color.WHITE else getColor(R.color.on_blue))
-        r.title.setText(title); r.why.setText(why); r.fix.isEnabled = enabled
-        r.fix.visibility = if (ok) View.GONE else View.VISIBLE; r.ok.visibility = if (ok) View.VISIBLE else View.GONE
-        r.fix.contentDescription = getString(R.string.allow_x, getString(title)); r.fix.setOnClickListener { fix() }
+        r.title.setText(title); r.why.setText(why); r.fix.isVisible = !ok && fix != null; r.ok.isVisible = ok && fix != null
+        r.fix.contentDescription = getString(R.string.allow_x, getString(title)); r.fix.setOnClickListener { fix?.invoke() }
     }
-    private fun go(i: Intent) { try { startActivity(i) } catch (_: ActivityNotFoundException) { openSettings() } }
-    private fun openSettings() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
 }
 
 /** Shown to the person who called for help: says plainly whether it got through. */
@@ -426,9 +439,7 @@ class SosActivity : Screen() {
             got.isEmpty() -> getString(R.string.sos_no_phones_yet)
             else -> getString(R.string.sos_reached, got.joinToString { it.getString("name") })
         }
-        val byHand = Texting.contacts().isNotEmpty() && Engine.textedTo.isEmpty() && !Texting.on(this) && !s.sosEnding
-        b.text.isVisible = byHand
-        if (Engine.textedTo.isNotEmpty()) b.detail.append("\n" + getString(R.string.sos_texted, Engine.textedTo.joinToString()))
+        b.text.isVisible = Texting.contacts().isNotEmpty() && !s.sosEnding
         b.call.isVisible = number().isNotEmpty(); b.call.text = getString(R.string.call_number, number())
         b.safe.isEnabled = !s.sosEnding
     }

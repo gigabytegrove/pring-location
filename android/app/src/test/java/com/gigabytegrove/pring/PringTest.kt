@@ -222,7 +222,7 @@ class PringTest {
     }
 
     @Test fun navigationSessions() {
-        Navigation.clear(); val maps = "com.google.android.apps.maps"; val line = listOf("14 min · 5.2 mi · 8:41 PM ETA"); val now = at(20, 27)
+        Engine.store.nav = true; Navigation.clear(); val maps = "com.google.android.apps.maps"; val line = listOf("14 min · 5.2 mi · 8:41 PM ETA"); val now = at(20, 27)
         assertFalse(Navigation.shown("com.example.chat", line, true, now, 1000)); assertNull(Navigation.report(1000))
         assertFalse("location sharing, not a drive", Navigation.shown(maps, listOf("Sharing your location"), false, now, 1000))
         assertTrue(Navigation.shown(maps, line, true, now, 1000)); val since = Navigation.report(1000)!!.getLong("since")
@@ -267,17 +267,16 @@ class PringTest {
         val n = Notify.tracking()
         assertEquals("can be swiped away", 0, n.flags and android.app.Notification.FLAG_ONGOING_EVENT)
         val m = app.getSystemService(android.app.NotificationManager::class.java)
-        assertFalse(Access.quiet(app)); val left = Access.missing(app)
+        assertFalse(Access.quiet(app))
         m.createNotificationChannel(android.app.NotificationChannel("x", "x", 0)) // Robolectric applies the importance as the person's own choice would
         shadowOf(m).let { _ -> m.deleteNotificationChannel(Notify.TRACKING); m.createNotificationChannel(android.app.NotificationChannel(Notify.TRACKING, "t", android.app.NotificationManager.IMPORTANCE_NONE)) }
-        assertTrue(Access.quiet(app)); assertEquals(left - 1, Access.missing(app))
+        assertTrue(Access.quiet(app))
         m.deleteNotificationChannel(Notify.TRACKING); Notify.channels(app)
     }
 
     @Test fun featuresAreOnUntilTurnedOff() {
         val s = Engine.store
-        assertTrue(s.crash && s.sms && s.nav && s.hideNote); val all = Access.total(app)
-        s.nav = false; s.hideNote = false; assertEquals("leaves the setup list", all - 2, Access.total(app))
+        assertTrue(s.crash && s.hideNote); assertFalse("needs notification access, so only by choice", s.nav)
         Navigation.clear(); Navigation.shown("com.google.android.apps.maps", listOf("14 min · 5.2 mi · 8:41 PM ETA"), true); assertNull(Navigation.report()) // off means off
         s.nav = true; assertNotNull(Navigation.report()); Navigation.clear()
     }
@@ -324,19 +323,37 @@ class PringTest {
         assertNotNull(Engine.store.sosId); assertEquals("crash", seen.first { it.first == "/api/sos" }.second.getString("reason"))
     }
 
-    @Test fun textsTheFamilyOnlyWhenTheServerCannotHelp() {
-        shadowOf(app).grantPermissions(android.Manifest.permission.SEND_SMS)
-        val s = Engine.store; s.sms = true; s.contacts = JSONArray("""[{"name":"Dana","number":"+1 555-0100"}]""")
-        online = false; Engine.onFix(fix(1000, 40.0)); settle()
-        Engine.callForHelp(); settle()
-        assertFalse(Texting.due(s.sosAt + 19_000)); assertTrue(Texting.due(s.sosAt + 20_000))
-        val sent = ArrayList<Pair<String, String>>(); Texting.sender = { _, _, number, text -> sent += number to text }
-        s.sosAt -= 25_000; Texting.check(); Texting.check()
-        assertEquals(1, sent.size); assertEquals("+15550100", sent[0].first)
-        assertTrue(sent[0].second, sent[0].second.startsWith("Sam needs help") && "q=40.00000,-75.00000" in sent[0].second)
-        assertTrue(s.sosTexted); assertFalse(Texting.due(s.sosAt + 600_000))
-        Engine.texted("Dana", true); assertEquals(setOf("Dana"), Engine.textedTo)
-        s.sosTexted = false; s.sosSent = true; assertFalse("the server has it", Texting.due(s.sosAt + 30_000)); assertTrue("but no phone does", Texting.due(s.sosAt + 95_000))
+    @Test fun setupRunsFromOneButton() {
+        val perms = android.Manifest.permission.ACCESS_FINE_LOCATION
+        shadowOf(app.getSystemService(android.os.PowerManager::class.java)).setIgnoringBatteryOptimizations(app.packageName, false)
+        val go = Robolectric.buildActivity(PhoneActivity::class.java, android.content.Intent(app, PhoneActivity::class.java).putExtra("go", true)).setup().get(); settle()
+        val first = shadowOf(go).lastRequestedPermission.requestedPermissions.toList()
+        assertTrue("one question for both", perms in first && android.Manifest.permission.POST_NOTIFICATIONS in first)
+        /* Android marks a question as finished before it reports the answer, and allows only one at a time. */
+        fun answer(asked: Array<String>) {
+            android.app.Activity::class.java.getDeclaredField("mHasCurrentPermissionsRequest").apply { isAccessible = true }.setBoolean(go, false)
+            go.onRequestPermissionsResult(shadowOf(go).lastRequestedPermission.requestCode, asked, IntArray(asked.size)); settle()
+        }
+        // Said yes: the next question follows by itself.
+        shadowOf(app).grantPermissions(perms, android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS)
+        answer(first.toTypedArray())
+        assertEquals(listOf(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION), shadowOf(go).lastRequestedPermission.requestedPermissions.toList())
+        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        answer(arrayOf(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION))
+        val opened = generateSequence { shadowOf(go).nextStartedActivityForResult }.map { it.intent.action }.toList()
+        assertEquals(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, opened.first()) // newest first
+        assertTrue(Access.missing(app) <= 2) // installing updates and hiding the notification are never part of it
+        shadowOf(app).denyPermissions(perms, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    }
+
+    @Test fun textForHelpNeedsNoPermission() {
+        Engine.store.contacts = JSONArray("""[{"name":"Dana","number":"+1 555-0100"},{"name":"Lee","number":"555 0101"}]""")
+        online = false; Engine.onFix(fix(1000, 40.0)); settle(); Engine.callForHelp(); settle()
+        val i = Texting.compose()
+        assertEquals("smsto:+15550100;5550101", android.net.Uri.decode(i.dataString)); val text = i.getStringExtra("sms_body")!!
+        assertTrue(text, text.startsWith("Sam needs help") && "q=40.00000,-75.00000" in text)
+        val asks = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions!!.toList()
+        assertTrue(asks.toString(), asks.none { "SMS" in it || "CONTACTS" in it || "CALL" in it || "STORAGE" in it })
         online = true
     }
 

@@ -19,7 +19,14 @@
     <string name="im_ok">I\'m OK</string>
     <string name="call_for_help">Call for help</string>
     <string name="help_active_short">Help is called</string>
-    <string name="progress">%1$d of %2$d done. Finish the rest so everything works. Don\'t want one? Turn it off in Pring\'s settings.</string>
+    <string name="setup_title">Set up this phone</string>
+    <string name="setup_text">Android asks a few questions, one after another. Say yes to each and you\'re done. It takes about a minute.</string>
+    <string name="setup_refused">That one is still missing, and your family can\'t count on this phone without it. Press Continue to try again.</string>
+    <string name="setup_go">Set up now</string>
+    <string name="setup_continue">Continue</string>
+    <string name="hint_always">Choose \"Allow all the time\" under Location, then go back</string>
+    <string name="hint_notify">Turn on Notifications, then go back</string>
+    <string name="optional">Optional</string>
     <string name="all_allowed">All set. Everything the app needs is allowed.</string>
     <string name="help_title">Call for help?</string>
     <string name="help_message">This sounds an alarm on the phones of everyone who can see you, and shows them where you are. It does not contact emergency services.</string>
@@ -58,17 +65,13 @@
     <string name="hidden">Hidden</string>
     <string name="p_hide">Hide \"Sharing your location\"</string>
     <string name="p_hide_why">Turn off the switch at the top of the next screen. Sharing keeps working</string>
-    <string name="p_texts">Text for help</string>
-    <string name="p_texts_why">Texts your family if a call for help can\'t reach the server</string>
-    <string name="p_trips">Trip mode</string>
-    <string name="p_trips_why">Shares your arrival time while Google Maps guides you. Turn on Pring in the list</string>
     <string name="p_update">Update by itself</string>
     <string name="p_update_why">Installs new versions of this app from your own server</string>
     <string name="version">App version %1$s</string>
     <string name="version_waiting">App version %1$s. An update installs after you close the app.</string>
     <string name="update_ready">An update is ready</string>
     <string name="update_tap">Tap to install it</string>
-    <string name="update_allow">Tap, then allow \"Update by itself\"</string>
+    <string name="update_allow">Tap once to let Pring install its own updates</string>
     <string name="update_key">An app update was signed with a different key, so Android refused it. Restore the server\'s signing folder and build again, or uninstall this app and install the new one.</string>
     <string name="allow">Allow</string>
     <string name="allow_x">Allow %1$s</string>
@@ -80,7 +83,7 @@
     <string name="disconnect_title">Disconnect this phone?</string>
     <string name="disconnect_message">It stops sharing your location, and you won\'t get pings or calls for help. You need a new code to connect again.</string>
     <string name="sos_sending">Calling for help</string>
-    <string name="sos_sending_text">Not sent yet. Trying again every few seconds. If you\'re in danger, call now.</string>
+    <string name="sos_sending_text">Not sent yet. Trying again every few seconds. Text your family below, or call if you\'re in danger.</string>
     <string name="sos_sent">Help is called</string>
     <string name="sos_nobody">Nobody else has a phone connected, so no one was alerted. Call someone.</string>
     <string name="sos_no_phones_yet">Your server has it, but no phone has received it yet.</string>
@@ -152,8 +155,6 @@
     <string name="sms_crash">%1$s may have been in a crash and didn\'t answer. Pring couldn\'t reach its server, so this is a text.</string>
     <string name="sms_where">Position at %1$s: %2$s</string>
     <string name="sms_nowhere">Position unknown.</string>
-    <string name="sms_safe">%1$s ended the call for help and is safe.</string>
-    <string name="sos_texted">Text sent to %1$s.</string>
     <string name="text_family">Text my family</string>
     <string name="no_server_now">Can\'t reach the server. Check your connection and try again.</string>
 </resources>

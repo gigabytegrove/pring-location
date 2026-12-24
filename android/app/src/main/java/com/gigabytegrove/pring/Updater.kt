@@ -42,6 +42,7 @@ object Updater {
             // The day of waiting for Wi-Fi counts from when this phone fell behind, not from each newer build.
             if (s.updateCode <= BuildConfig.VERSION_CODE) s.updateSeen = System.currentTimeMillis()
             s.updateCode = code; again()
+            if (code != 0 && s.config.optBoolean("auto_update", true) && !Access.install(Engine.ctx)) Notify.allowUpdates()
         }
         val ask = waiting?.optLong("force") ?: 0L
         if (ask != 0L && ask != s.updateAsk) { s.updateAsk = ask; again(); if (!Access.install(Engine.ctx)) Notify.allowUpdates() }

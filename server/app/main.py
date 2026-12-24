@@ -7,10 +7,10 @@ import logging
 import re
 import secrets
 import time
-from collections import defaultdict, deque
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from typing import Annotated
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 import segno
@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
-from . import VERSION, backup, settings
+from . import VERSION, access, backup, settings
 from .db import AVATARS, COLORS, DB, check_password, digest, guess_icon, hash_password, now_ms
 from .events import movement
 from .hub import Client, Hub
@@ -34,6 +34,7 @@ log = logging.getLogger("pring")
 STATIC = Path(__file__).parent.parent / "static"
 DAY = 86_400_000
 SESSION_MS = 90 * DAY
+IDLE_MS = 30 * DAY  # a browser nobody used for this long is signed out
 PAIR_MS = 30 * 60_000
 INVITE_MS = 7 * DAY
 PING_TTL_MS = 10 * 60_000
@@ -53,7 +54,9 @@ def cleanup():
     db.run("DELETE FROM messages WHERE ts < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM trips WHERE started < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM pair_codes WHERE expires < ?", now)
-    db.run("DELETE FROM tokens WHERE expires < ?", now)
+    db.run("DELETE FROM tokens WHERE expires < ? OR (kind='web' AND last_used < ?)", now, now - IDLE_MS)
+    db.run("DELETE FROM browsers WHERE last_used < ?", now - 365 * DAY)
+    db.run("DELETE FROM access_log WHERE ts < ? OR id <= (SELECT MAX(id) FROM access_log) - 5000", now - 90 * DAY)
     old = time.time() - settings.TILE_CACHE_DAYS * 2 * 86400
     for f in (settings.DATA_DIR / "tiles").glob("*/*/*"):
         with suppress(OSError):
@@ -102,6 +105,7 @@ async def lifespan(app: FastAPI):
     global db
     db = DB()
     hub.loop = asyncio.get_running_loop()
+    access.Gate.load(proxies())
     if not db.one("SELECT 1 FROM users"):
         r = db.one("SELECT value FROM kv WHERE key='setup_code'")
         code = r["value"] if r else new_code()
@@ -137,6 +141,12 @@ async def headers(request: Request, call_next):
         "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Referrer-Policy"] = "no-referrer"
+    r.headers["X-Frame-Options"] = "DENY"
+    r.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    r.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    r.headers["Permissions-Policy"] = "camera=(), microphone=(), payment=(), usb=()"
+    if request.url.scheme == "https":  # browsers then refuse to visit this name without encryption
+        r.headers["Strict-Transport-Security"] = "max-age=31536000"
     if re.fullmatch(r"/api/people/\d+/photo/\w+", request.url.path) and r.status_code == 200:
         r.headers["Cache-Control"] = "private, max-age=31536000, immutable"  # a new photo gets a new address
     elif request.url.path.startswith("/api/"):
@@ -144,6 +154,9 @@ async def headers(request: Request, call_next):
     elif "Cache-Control" not in r.headers:
         r.headers["Cache-Control"] = "no-cache"
     return r
+
+
+app.add_middleware(access.Gate)  # added last, so it runs first
 
 
 # ---------------------------------------------------------------- auth
@@ -162,7 +175,7 @@ def resolve(token: str | None) -> Who | None:
         return None
     h, now = digest(token), now_ms()
     t = db.one("""SELECT t.*, u.name, u.admin, u.role FROM tokens t LEFT JOIN users u ON u.id=t.user_id
-                  WHERE t.hash=? AND (t.expires IS NULL OR t.expires>?)""", h, now)
+                  WHERE t.hash=? AND (t.expires IS NULL OR t.expires>?) AND (t.kind<>'web' OR t.last_used>?)""", h, now, now - IDLE_MS)
     if not t:
         return None
     if now - t["last_used"] > 60_000:
@@ -207,20 +220,11 @@ def phone(who: Who = Depends(signed_in)) -> Who:
     return who
 
 
-attempts: dict[str, deque] = defaultdict(deque)
+attempts = access.Limits()
 
 
-def throttle(*keys: str, limit=10, window=300):
-    now = time.monotonic()
-    if len(attempts) > 5000:
-        attempts.clear()
-    for k in keys:
-        q = attempts[k]
-        while q and q[0] < now - window:
-            q.popleft()
-        if len(q) >= limit:
-            raise HTTPException(429, "Too many attempts. Wait five minutes and try again.")
-        q.append(now)
+def throttle(who: str, limit=10, window=300):
+    attempts.take((who, limit, window))
 
 
 def client_ip(r: Request) -> str:
@@ -238,11 +242,62 @@ def tidy_code(code: str) -> str:
     return "-".join(raw[i:i + 4] for i in range(0, len(raw), 4))
 
 
+def set_cookie(request: Request, response: Response, name: str, value: str, ms: int):
+    response.set_cookie(name, value, max_age=ms // 1000, httponly=True, samesite="strict", secure=request.url.scheme == "https", path="/")
+
+
 def start_session(request: Request, response: Response, user_id: int, kind="web"):
-    t = db.new_token(kind, user_id, "Browser", SESSION_MS)
-    response.set_cookie("pring", t, max_age=SESSION_MS // 1000, httponly=True, samesite="strict",
-                        secure=request.url.scheme == "https", path="/")
+    t = db.new_token(kind, user_id, access.browser_name(request.headers.get("user-agent", "")) if kind == "web" else "App", SESSION_MS, client_ip(request))
+    set_cookie(request, response, "pring", t, SESSION_MS)
     return t
+
+
+def known_browser(request: Request, uid: int | None) -> str | None:
+    """This person has signed in from this browser before. Then nobody's wrong guesses can lock them out of it."""
+    t = request.cookies.get("pring_browser")
+    h = t and digest(t)
+    return h if h and uid and db.one("SELECT 1 FROM browsers WHERE hash=? AND user_id=?", h, uid) else None
+
+
+def remember_browser(request: Request, response: Response, uid: int):
+    if h := known_browser(request, uid):
+        db.run("UPDATE browsers SET last_used=? WHERE hash=?", now_ms(), h)
+        return
+    t = secrets.token_urlsafe(32)
+    db.run("INSERT INTO browsers VALUES(?,?,?)", digest(t), uid, now_ms())
+    set_cookie(request, response, "pring_browser", t, 365 * DAY)
+
+
+def note(request: Request, what: str, uid: int | None = None, about=""):
+    """The access log an admin sees under Settings, Security. Refusals also go to the server's log, for tools such as fail2ban."""
+    ip = client_ip(request)
+    db.run("INSERT INTO access_log(ts,what,user_id,ip,agent,note) VALUES(?,?,?,?,?,?)", now_ms(), what, uid, ip,
+           access.browser_name(request.headers.get("user-agent", "")), about)
+    if what in ("wrong", "wrong_code", "blocked"):
+        log.warning("Sign-in refused from %s (%s)", ip, what)
+
+
+def tell_owner(uid: int, text: str):
+    """A message on their own phone and screens, from the server itself."""
+    with db.tx():
+        mid = db.run("INSERT INTO messages(ts,from_user,from_name,to_user,text) VALUES(?,NULL,?,?,?)", now_ms(), settings.APP_NAME, uid, text).lastrowid
+        db.run("INSERT INTO message_receipts(message_id,user_id) VALUES(?,?)", mid, uid)
+    push_message(mid)
+
+
+def flag(key: str) -> bool:
+    return db.one("SELECT 1 FROM kv WHERE key=?", key) is not None
+
+
+def need_https(request: Request):
+    if request.url.scheme != "https" and flag("https_only"):
+        raise HTTPException(403, f"Passwords are only accepted over https here. Open {public_url() or 'the https address'} instead.")
+
+
+def proxies() -> list[str]:
+    """Proxies to believe: set in the management page, or else in .env."""
+    r = db.one("SELECT value FROM kv WHERE key='trusted_proxies'")
+    return json.loads(r["value"]) if r else access.split_proxies(settings.TRUSTED_PROXIES)
 
 
 # ---------------------------------------------------------------- state
@@ -562,6 +617,7 @@ class Setup(BaseModel):
 class Login(BaseModel):
     username: str = Field(max_length=40)
     password: str = Field(max_length=200)
+    code: str = Field("", max_length=40)  # two-step: from the authenticator app, or a recovery code
 
 
 @app.get("/healthz")
@@ -578,13 +634,14 @@ def server_id() -> str:
 
 @app.get("/api/info")
 def info():
-    return {"app": "pring", "name": settings.APP_NAME, "version": VERSION,
+    return {"app": "pring", "name": settings.APP_NAME,  # strangers can read this, so no version
             "needs_setup": not db.one("SELECT 1 FROM users"), "server_id": server_id(), "apk": settings.APK_PATH.is_file()}
 
 
 @app.post("/api/setup")
 def setup(b: Setup, request: Request, response: Response):
-    throttle("setup")
+    throttle("setup:" + access.neighborhood(client_ip(request)))
+    access.judge_password(b.password, b.username)
     pw = hash_password(b.password)
     with db.tx():
         r = db.one("SELECT value FROM kv WHERE key='setup_code'")
@@ -595,19 +652,63 @@ def setup(b: Setup, request: Request, response: Response):
         uid = db.run("INSERT INTO users(name,username,pw_hash,admin,color,avatar,created) VALUES(?,?,?,1,?,?,?)",
                      b.name.strip(), b.username, pw, COLORS[0], AVATARS[0], now_ms()).lastrowid
         db.run("DELETE FROM kv WHERE key='setup_code'")
+    remember_browser(request, response, uid)
     start_session(request, response, uid)
     return {"ok": True}
 
 
 @app.post("/api/login")
 def login(b: Login, request: Request, response: Response):
-    throttle("ip:" + client_ip(request), "user:" + b.username.lower())
+    need_https(request)
     u = db.one("SELECT * FROM users WHERE username=?", b.username)
+    uid, ip = u and u["id"], access.neighborhood(client_ip(request))
+    known = known_browser(request, uid)
+    rules = [(f"known:{known}", 10, 300)] if known else [
+        (f"ip:{ip}", 10, 300), (f"ip:{ip}", 40, 86_400), (f"user:{b.username.lower()}", 10, 300), (f"user:{b.username.lower()}", 50, 86_400)]
+    try:
+        attempts.take(*rules)
+    except HTTPException:
+        with suppress(HTTPException):  # one line an hour is enough, and one message a day
+            throttle(f"log:{ip}:{uid}", 1, 3600)
+            note(request, "blocked", uid)
+            if uid:
+                throttle(f"warned:{uid}", 1, 86_400)
+                tell_owner(uid, f"Someone keeps entering wrong passwords for your account, most recently from {client_ip(request)}. "
+                                "They are being kept out. Browsers you've used before still work.")
+        raise
     if not check_password(b.password, u["pw_hash"] if u else None):
+        note(request, "wrong", uid)
         raise HTTPException(401, "Wrong username or password")
-    attempts.pop("user:" + b.username.lower(), None)
-    start_session(request, response, u["id"])
+    if u["totp"]:
+        if not b.code.strip():
+            attempts.give_back(*rules)
+            return {"ok": False, "need_code": True}
+        if not use_code(u, b.code):
+            note(request, "wrong_code", uid)
+            raise HTTPException(401, "That code isn't right, or was used already. Wait for the next one.")
+    attempts.give_back(*rules)
+    note(request, "signed_in", uid)
+    remember_browser(request, response, uid)
+    start_session(request, response, uid)
+    if not known:
+        tell_owner(uid, f"Your account was just used in a new browser: {access.browser_name(request.headers.get('user-agent', ''))}, from {client_ip(request)}. "
+                        "If that wasn't you, change your password under Settings, My sign-in. That signs it out.")
     return {"ok": True}
+
+
+def use_code(u: dict, code: str) -> bool:
+    """Accepts a code from the authenticator app, or uses up a recovery code."""
+    with db.tx():
+        u = db.one("SELECT id,totp,totp_step,recovery FROM users WHERE id=?", u["id"])
+        if step := access.matching_step(u["totp"], code, u["totp_step"]):
+            db.run("UPDATE users SET totp_step=? WHERE id=?", step, u["id"])
+            return True
+        left, h = json.loads(u["recovery"]), digest(access.tidy_recovery(code))
+        if h in left:
+            left.remove(h)
+            db.run("UPDATE users SET recovery=? WHERE id=?", json.dumps(left), u["id"])
+            return True
+    return False
 
 
 @app.post("/api/logout")
@@ -623,8 +724,14 @@ def revoke(token_hash: str):
 
 
 @app.get("/api/me")
-def me(who: Who = Depends(signed_in)):
+def me(request: Request, response: Response, who: Who = Depends(signed_in)):
     u = db.one("SELECT username FROM users WHERE id=?", who.user_id) if who.user_id else None
+    token, cookie = credentials(request)
+    if cookie and who.kind == "web":
+        remember_browser(request, response, who.user_id)
+        if request.url.scheme == "https":  # signed in before the proxy was trusted: from now on only sent encrypted
+            left = db.one("SELECT expires FROM tokens WHERE hash=?", who.token)["expires"] - now_ms()
+            set_cookie(request, response, "pring", token, left)
     return {"id": who.user_id, "name": who.name, "kind": who.kind, "admin": who.admin,
             "username": u and u["username"]}
 
@@ -635,16 +742,115 @@ class PasswordChange(BaseModel):
 
 
 @app.post("/api/me/password")
-def change_password(b: PasswordChange, who: Who = Depends(person)):
+def change_password(b: PasswordChange, request: Request, who: Who = Depends(person)):
     throttle(f"pw:{who.user_id}")
     if who.kind != "web":
         raise HTTPException(403, "Sign in with your password first")
     u = db.one("SELECT pw_hash FROM users WHERE id=?", who.user_id)
     if not check_password(b.current, u["pw_hash"]):
         raise HTTPException(403, "Your current password is wrong")
+    access.judge_password(b.new, need_person(who.user_id)["username"])
     db.run("UPDATE users SET pw_hash=? WHERE id=?", hash_password(b.new), who.user_id)
-    for t in db.all("SELECT hash FROM tokens WHERE user_id=? AND kind='web' AND hash<>?", who.user_id, who.token):
+    end_sessions(who.user_id, who.token)
+    note(request, "password", who.user_id)
+    return {"ok": True}
+
+
+def end_sessions(uid: int, but: str = ""):
+    """Signs this person out of every browser except one. Those browsers also stop being familiar."""
+    for t in db.all("SELECT hash FROM tokens WHERE user_id=? AND kind='web' AND hash<>?", uid, but):
         revoke(t["hash"])
+    db.run("DELETE FROM browsers WHERE user_id=?", uid)
+
+
+def sessions(uid: int | None, mine: str) -> list[dict]:
+    """Browsers that are signed in: one person's, or everyone's."""
+    return [t | {"current": t["id"] == mine} for t in db.all(
+        """SELECT t.hash AS id, t.user_id, u.name, t.label, t.ip, t.created, t.last_used FROM tokens t JOIN users u ON u.id=t.user_id
+           WHERE t.kind='web' AND (? IS NULL OR t.user_id=?) AND t.expires>? AND t.last_used>? ORDER BY t.last_used DESC""",
+        uid, uid, now_ms(), now_ms() - IDLE_MS)]
+
+
+@app.get("/api/me/access")
+def my_access(who: Who = Depends(person)):
+    if who.kind != "web":
+        raise HTTPException(403, "Sign in with your password first")
+    u = db.one("SELECT totp IS NOT NULL AS two_step, recovery FROM users WHERE id=?", who.user_id)
+    return {"two_step": bool(u["two_step"]), "recovery_left": len(json.loads(u["recovery"])), "sessions": sessions(who.user_id, who.token)}
+
+
+@app.delete("/api/sessions/{sid}")
+def end_session(sid: str, who: Who = Depends(person)):
+    """Signs one browser out: your own, or anyone's if you're an admin."""
+    t = db.one("SELECT user_id FROM tokens WHERE hash=? AND kind='web'", sid)
+    if who.kind != "web" or not t or not (who.admin or t["user_id"] == who.user_id):
+        raise HTTPException(404, "That browser is already signed out")
+    revoke(sid)
+    return {"ok": True}
+
+
+class Password1(BaseModel):
+    password: str = Field(max_length=200)
+
+
+class Code(BaseModel):
+    code: str = Field(max_length=40)
+
+
+def confirm_password(who: Who, password: str) -> dict:
+    throttle(f"pw:{who.user_id}")
+    if who.kind != "web":
+        raise HTTPException(403, "Sign in with your password first")
+    u = db.one("SELECT * FROM users WHERE id=?", who.user_id)
+    if not check_password(password, u["pw_hash"]):
+        raise HTTPException(403, "That password is wrong")
+    return u
+
+
+@app.post("/api/me/two-step")
+def two_step_start(b: Password1, who: Who = Depends(person)):
+    u = confirm_password(who, b.password)
+    if u["totp"]:
+        raise HTTPException(409, "Two-step sign-in is already on")
+    secret = access.new_secret()
+    db.run("UPDATE users SET totp_new=? WHERE id=?", secret, who.user_id)
+    link = f"otpauth://totp/{quote(settings.APP_NAME)}:{quote(u['username'])}?" + urlencode({"secret": secret, "issuer": settings.APP_NAME}, quote_via=quote)
+    return {"secret": " ".join(secret[i:i + 4] for i in range(0, len(secret), 4)), "link": link,
+            "qr": segno.make(link, error="m").svg_data_uri(scale=5, border=2, dark="#24305E")}
+
+
+@app.post("/api/me/two-step/confirm")
+def two_step_confirm(b: Code, request: Request, who: Who = Depends(person)):
+    """Turns it on once a first code proves the authenticator app is set up. The recovery codes are shown this one time."""
+    throttle(f"pw:{who.user_id}")
+    u = db.one("SELECT totp,totp_new FROM users WHERE id=?", who.user_id)
+    if who.kind != "web" or u["totp"] or not u["totp_new"]:
+        raise HTTPException(409, "Start again from Settings, My sign-in")
+    if not (step := access.matching_step(u["totp_new"], b.code)):
+        raise HTTPException(400, "That code isn't right. Check that the phone's clock is set automatically, and enter the newest one.")
+    codes = access.recovery_codes()
+    db.run("UPDATE users SET totp=totp_new, totp_new=NULL, totp_step=?, recovery=? WHERE id=?", step, json.dumps([digest(c) for c in codes]), who.user_id)
+    end_sessions(who.user_id, who.token)
+    note(request, "two_step_on", who.user_id)
+    return {"codes": codes}
+
+
+@app.post("/api/me/two-step/off")
+def two_step_off(b: Password1, request: Request, who: Who = Depends(person)):
+    confirm_password(who, b.password)
+    db.run("UPDATE users SET totp=NULL, totp_new=NULL, recovery='[]' WHERE id=?", who.user_id)
+    note(request, "two_step_off", who.user_id)
+    return {"ok": True}
+
+
+@app.delete("/api/people/{uid}/two-step")
+def two_step_reset(uid: int, request: Request, who: Who = Depends(admin)):
+    """For someone who lost their authenticator and their recovery codes."""
+    if uid == who.user_id:
+        raise HTTPException(400, "Turn your own off under Settings, My sign-in")
+    name = need_person(uid)["name"]
+    db.run("UPDATE users SET totp=NULL, totp_new=NULL, recovery='[]' WHERE id=?", uid)
+    note(request, "two_step_off", who.user_id, name)
     return {"ok": True}
 
 
@@ -741,13 +947,14 @@ class Pair(BaseModel):
 
 @app.post("/api/pair")
 def pair(b: Pair, request: Request):
-    throttle("pair:" + client_ip(request), limit=20)
+    throttle("pair:" + access.neighborhood(client_ip(request)), limit=20)
     with db.tx():
         h = digest(tidy_code(b.code))
         c = db.one("SELECT * FROM pair_codes WHERE hash=? AND kind=? AND expires>?", h, b.kind, now_ms())
         if not c:
             raise HTTPException(403, "That code is wrong or has expired. Make a new one and try again.")
         db.run("DELETE FROM pair_codes WHERE hash=?", h)
+        note(request, "ha" if b.kind == "ha" else "phone", c["user_id"], b.label)
         if b.kind == "ha":
             return {"token": db.new_token("ha", None, b.label or "Home Assistant"), "name": settings.APP_NAME}
         # One phone per person: a new phone takes over from the old one.
@@ -973,7 +1180,7 @@ class PersonIn(BaseModel):
 
 @app.get("/api/people")
 def people(who: Who = Depends(admin)):
-    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,speed_limit,pw_hash IS NOT NULL AS can_sign_in FROM users ORDER BY id")
+    rows = db.all("SELECT id,name,username,admin,color,avatar,role,child,number,speed_limit,pw_hash IS NOT NULL AS can_sign_in, totp IS NOT NULL AS two_step FROM users ORDER BY id")
     sees = {r["id"]: visible(r["id"]) - {r["id"]} for r in rows}
     return [r | {"sees": sorted(sees[r["id"]]), "seen_by": [v for v in sees if r["id"] in sees[v]], "device": device(r["id"])} for r in rows]
 
@@ -1016,7 +1223,7 @@ def set_circle(uid: int, b: PersonIn, was: dict, inviter: int | None = None):
 
 
 @app.post("/api/people")
-def add_person(b: PersonIn, who: Who = Depends(admin)):
+def add_person(b: PersonIn, request: Request, who: Who = Depends(admin)):
     if bool(b.username) != bool(b.password):
         raise HTTPException(400, "To allow browser sign-in, enter both a username and a password")
     if b.admin and not b.username:
@@ -1025,18 +1232,22 @@ def add_person(b: PersonIn, who: Who = Depends(admin)):
         raise HTTPException(409, "That username is taken")
     if b.admin and b.role == "friend":
         raise HTTPException(400, "A friend can't be an admin")
+    if b.password:
+        access.judge_password(b.password, b.username)
     n = db.one("SELECT COUNT(*) n FROM users")["n"]
     color = b.color if "color" in b.model_fields_set else COLORS[n % len(COLORS)]
     uid = db.run("INSERT INTO users(name,username,pw_hash,admin,color,avatar,created) VALUES(?,?,?,?,?,?,?)", b.name.strip(),
                  b.username, hash_password(b.password) if b.password else None, b.admin, color,
                  b.avatar or AVATARS[n % len(AVATARS)], now_ms()).lastrowid
     set_circle(uid, b, {"role": "family", "child": 0}, who.user_id)
+    if b.admin:
+        note(request, "admin", who.user_id, b.name.strip())
     push_state()
     return {"id": uid}
 
 
 @app.put("/api/people/{uid}")
-def edit_person(uid: int, b: PersonIn, who: Who = Depends(admin)):
+def edit_person(uid: int, b: PersonIn, request: Request, who: Who = Depends(admin)):
     need_person(uid)
     old = db.one("SELECT * FROM users WHERE id=?", uid)
     if uid == who.user_id and not b.admin:
@@ -1046,15 +1257,21 @@ def edit_person(uid: int, b: PersonIn, who: Who = Depends(admin)):
     if b.admin and (b.role or old["role"]) == "friend":
         raise HTTPException(400, "A friend can't be an admin")
     check_avatar(uid, b.avatar)
+    if b.password:
+        access.judge_password(b.password, b.username)
     pw = hash_password(b.password) if b.password else (old["pw_hash"] if b.username else None)
     if (b.username and not pw) or (b.admin and not b.username):
         raise HTTPException(400, "Browser sign-in needs both a username and a password")
     db.run("UPDATE users SET name=?,color=?,username=?,pw_hash=?,admin=?,avatar=? WHERE id=?",
            b.name.strip(), b.color, b.username, pw, b.admin, b.avatar or old["avatar"], uid)
     set_circle(uid, b, old, who.user_id)
-    if (b.password or not b.username) and uid != who.user_id:
-        for t in db.all("SELECT hash FROM tokens WHERE user_id=? AND kind='web'", uid):
-            revoke(t["hash"])
+    if b.password or (old["username"] and not b.username):
+        end_sessions(uid, who.token)
+        note(request, "password", who.user_id, b.name.strip())
+    if not b.username:  # no browser sign-in, so no second step either
+        db.run("UPDATE users SET totp=NULL, totp_new=NULL, recovery='[]' WHERE id=?", uid)
+    if b.admin and not old["admin"]:
+        note(request, "admin", who.user_id, b.name.strip())
     push_state()
     return {"ok": True}
 
@@ -1104,7 +1321,46 @@ def disconnect_phone(uid: int, who: Who = Depends(admin)):
 
 def proxy_hint(r: Request) -> str | None:
     """A proxy that isn't trusted yet hides https and everyone's real address from us."""
-    return client_ip(r) if r.headers.get("x-forwarded-proto") == "https" and r.url.scheme == "http" else None
+    peer = r.scope.get("pring_peer", "")
+    return peer if (r.headers.get("x-forwarded-proto") or r.headers.get("x-forwarded-for")) and not access.Gate.trusts(peer) else None
+
+
+class Proxies(BaseModel):
+    proxies: list[Annotated[str, Field(max_length=60)]] = Field(max_length=20)
+
+
+@app.put("/api/server/proxies")
+def set_proxies(b: Proxies, request: Request, who: Who = Depends(admin)):
+    """Counts from the next request on; no restart."""
+    try:
+        nets = list(dict.fromkeys(str(n.network_address) if n.num_addresses == 1 else str(n) for n in map(access.read_proxy, filter(str.strip, b.proxies))))
+    except ValueError as e:
+        raise HTTPException(400, f"{e}.")
+    db.run("INSERT OR REPLACE INTO kv VALUES('trusted_proxies',?)", json.dumps(nets))
+    access.Gate.load(nets)
+    note(request, "proxies", who.user_id, ", ".join(nets) or "none")
+    return {"proxies": nets}
+
+
+class Switch(BaseModel):
+    on: bool
+
+
+@app.put("/api/server/https-only")
+def set_https_only(b: Switch, request: Request, who: Who = Depends(admin)):
+    if b.on and request.url.scheme != "https":  # proves that https works before anything depends on it
+        raise HTTPException(409, "Open this page over https first, and turn it on there. Otherwise you could lock yourself out.")
+    db.run("INSERT OR REPLACE INTO kv VALUES('https_only','1')") if b.on else db.run("DELETE FROM kv WHERE key='https_only'")
+    note(request, "https_on" if b.on else "https_off", who.user_id)
+    return {"ok": True}
+
+
+@app.get("/api/security")
+def security(request: Request, who: Who = Depends(admin)):
+    return {"https": request.url.scheme == "https", "https_only": flag("https_only"), "untrusted_proxy": proxy_hint(request),
+            "public_url": public_url() or None, "you": client_ip(request), "sessions": sessions(None, who.token),
+            "no_two_step": [u["name"] for u in db.all("SELECT name FROM users WHERE admin=1 AND totp IS NULL ORDER BY id")],
+            "log": db.all("""SELECT l.ts,l.what,l.ip,l.agent,l.note,u.name FROM access_log l LEFT JOIN users u ON u.id=l.user_id ORDER BY l.id DESC LIMIT 60""")}
 
 
 class PublicUrl(BaseModel):
@@ -1142,7 +1398,13 @@ async def try_public(url: str, request: Request) -> tuple[bool, str]:
             await ws.recv()
     except websockets.ConnectionClosed as e:
         if e.rcvd and e.rcvd.code == 4401:  # our own "sign in first": the connection got all the way through
-            return True, "It works, including live updates. Phones switch to it within a minute of being online."
+            open_too = False
+            if url.startswith("https://") and urlsplit(url).port is None:
+                with suppress(httpx.HTTPError):
+                    r = await request.app.state.http.get("http://" + url[8:] + "/api/info", follow_redirects=False)
+                    open_too = r.status_code == 200
+            return True, "It works, including live updates. Phones switch to it within a minute of being online." + (
+                " One thing to fix: the same address also answers without encryption. Turn on Force SSL for it in your proxy." if open_too else "")
     except (OSError, asyncio.TimeoutError, websockets.WebSocketException):
         pass
     return False, "The address works, but live updates don't get through. Turn on Websockets Support for this host in your proxy."
@@ -1156,7 +1418,7 @@ def server_status(request: Request, who: Who = Depends(admin)):
     r = db.one("SELECT COUNT(*) n, MIN(ts) oldest FROM points")
     return {"version": VERSION, "positions": r["n"], "oldest": r["oldest"], "database_bytes": size(settings.DATA_DIR, "pring.db*"),
             "map_bytes": size(settings.DATA_DIR / "tiles", "*/*/*"), "apk_built": int(apk.stat().st_mtime * 1000) if apk.is_file() else None,
-            "public_url": public_url() or None, "app": apk_info(), "untrusted_proxy": proxy_hint(request)}
+            "public_url": public_url() or None, "app": apk_info(), "untrusted_proxy": proxy_hint(request), "proxies": proxies()}
 
 
 @app.get("/api/ha/connections")
@@ -1472,6 +1734,9 @@ def end_sos(sid: str, who: Who = Depends(person)):
 
 # ---------------------------------------------------------------- live socket
 
+RECHECK_S = 120
+
+
 @app.websocket("/api/ws")
 async def ws(sock: WebSocket):
     token, cookie = credentials(sock)
@@ -1487,9 +1752,19 @@ async def ws(sock: WebSocket):
     hub.clients.add(c)
 
     async def pump():
+        check_at = time.monotonic() + RECHECK_S
         for first in [await asyncio.to_thread(full_state, who.user_id)] if view else await asyncio.to_thread(phone_messages, who.user_id):
             await sock.send_json(first)
-        while (msg := await c.queue.get()) is not None:
+        while True:
+            try:
+                msg = await asyncio.wait_for(c.queue.get(), max(0.0, check_at - time.monotonic()))
+            except asyncio.TimeoutError:  # an open connection doesn't outlive its sign-in
+                if not await asyncio.to_thread(resolve, token):
+                    break
+                check_at = time.monotonic() + RECHECK_S
+                continue
+            if msg is None:
+                break
             # Phones only need commands; positions would just wake their radio.
             if view and msg["type"] in ("ping", "ping_stop", "notice", "update"):
                 continue  # the phone's command socket handles ringing
@@ -1571,10 +1846,10 @@ class RoutineIn(BaseModel):
 
 @app.get("/api/routines")
 def routines(who: Who = Depends(grown)):
-    day = today()
+    day, seen = today(), visible(who.user_id)
     return [{"id": r["id"], "user_id": r["user_id"], "place_id": r["place_id"], "days": [int(d) for d in r["days"]], "by_min": r["by_min"],
              "mine": who.admin or r["owner"] == who.user_id, "missing": r["missing"] == day}
-            for r in db.all("SELECT * FROM routines ORDER BY user_id, by_min")]
+            for r in db.all("SELECT * FROM routines ORDER BY user_id, by_min") if r["user_id"] in seen]
 
 
 def routine_row(b: RoutineIn, who: Who):
@@ -1967,9 +2242,10 @@ def backup_now(who: Who = Depends(admin)):
 
 
 @app.get("/api/backups/{name}")
-def backup_download(name: str, who: Who = Depends(admin)):
+def backup_download(name: str, request: Request, who: Who = Depends(admin)):
     if name not in {b["name"] for b in backup.listing()}:
         raise HTTPException(404, "No such backup")
+    note(request, "backup", who.user_id, name)
     return FileResponse(settings.BACKUP_DIR / name, media_type="application/gzip", filename=name)
 
 
@@ -1980,15 +2256,18 @@ class Unlock(BaseModel):
 
 
 @app.post("/api/unlock")
-def unlock(b: Unlock, who: Who = Depends(phone)):
-    """An admin's phone gets admin rights for half an hour, and only with the password."""
+def unlock(b: Unlock, request: Request, who: Who = Depends(phone)):
+    """An admin's phone gets admin rights for half an hour, and only with the password. The phone itself is the second step."""
+    need_https(request)
     throttle(f"unlock:{who.user_id}")
     u = db.one("SELECT admin,pw_hash FROM users WHERE id=?", who.user_id)
     if not u["admin"]:
         raise HTTPException(403, "Only an admin can change the server's settings")
     if not check_password(b.password, u["pw_hash"]):
+        note(request, "wrong", who.user_id, "in the app")
         raise HTTPException(403, "That password is wrong")
-    return {"token": db.new_token("web", who.user_id, "Settings in the app", 30 * 60_000), "minutes": 30}
+    note(request, "unlocked", who.user_id)
+    return {"token": db.new_token("web", who.user_id, "Settings in the app", 30 * 60_000, client_ip(request)), "minutes": 30}
 
 
 # ---------------------------------------------------------------- map tiles

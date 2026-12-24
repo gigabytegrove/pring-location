@@ -867,7 +867,7 @@ function personForm(u, users = [], friend = u?.role === 'friend') {
     h('label', {}, 'Mobile number', h('input', { name: 'number', type: 'tel', value: u?.number || '', maxLength: 24, pattern: '\\+?[0-9 ().\\-]*', autocomplete: 'off' }), h('small', {}, 'So the family can text them with one tap if the server can’t be reached.')),
     u?.id !== S.me.id && tabs, childBox, limit, links, lookPicker(u || {}, look), login, adminBox, err,
     h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, u ? 'Save' : friend ? 'Create invitation' : 'Add person'))),
-    u && (u.id !== S.me.id || who(u.id)?.paired) && h('.row.risky', {}, who(u.id)?.paired && h('button.danger', { onclick: run(() => dropPhone(u)) }, 'Disconnect phone'), u.id !== S.me.id && h('button.danger', { onclick: run(() => dropPerson(u)) }, 'Delete person'))));
+    u && (u.id !== S.me.id || who(u.id)?.paired) && h('.row.risky', {}, who(u.id)?.paired && h('button.danger', { onclick: run(() => dropPhone(u)) }, 'Disconnect phone'), u.id !== S.me.id && !!u.two_step && h('button', { onclick: run(async () => { if (await ask(`Turn off two-step sign-in for ${u.name}?`, 'For when they lost their authenticator app and recovery codes. They then sign in with just the password.', 'Turn off')) { await api(`people/${u.id}/two-step`, 'DELETE'); toast('Two-step sign-in is off for them'); drawPanel(); } }) }, 'Reset two-step'), u.id !== S.me.id && h('button.danger', { onclick: run(() => dropPerson(u)) }, 'Delete person'))));
   kind(friend);
 }
 
@@ -1006,11 +1006,22 @@ const SECTIONS = {
     return [h('form.fields', { onsubmit: async e => { e.preventDefault(); const b = $('button', e.target); b.disabled = true; note.className = 'soft'; note.textContent = 'Saving and testing…';
         try { const r = await api('server/public-url', 'PUT', { url: e.target.url.value }); e.target.url.value = r.url || ''; note.className = r.ok ? 'good' : 'warn'; note.textContent = r.message; } catch (x) { note.className = 'err'; note.textContent = x.message; } b.disabled = false; } },
         h('label', {}, 'Address for all phones', h('.searchbox', {}, h('input', { name: 'url', value: srv.public_url || '', placeholder: 'https://pring.example.com', autocomplete: 'off', inputMode: 'url' }), h('button.primary.wide', { type: 'submit' }, 'Save and test')), h('small', {}, 'The address that works from anywhere. Phones already connected move to it by themselves.')), note),
-      srv.untrusted_proxy && h('p.warn', {}, `Your proxy at ${srv.untrusted_proxy} isn't trusted yet, so sign-ins aren't marked secure. Add it to PRING_TRUSTED_PROXIES in .env and restart Pring.`),
+      ...proxyFields(srv),
       h('dl.codes.status', {}, h('dt', {}, 'Version'), h('dd', {}, srv.version),
         h('dt', {}, 'Android app'), h('dd', {}, srv.apk_built ? !native && h('a', { href: '/download/pring.apk' }, 'Download') : 'Not built yet. Run: ./update.sh', srv.app && ` ${srv.app.name}`, srv.apk_built && `, built ${dayClock(srv.apk_built)}`),
         h('dt', {}, 'Stored positions'), h('dd', {}, srv.positions.toLocaleString(), srv.oldest && ` since ${new Date(srv.oldest).toLocaleDateString()}`),
         h('dt', {}, 'Disk space'), h('dd', {}, `${bytes(srv.database_bytes)} of history, ${bytes(srv.map_bytes)} of maps`))];
+  } },
+  security: { title: 'Security', icon: 'shield', about: 'Who is signed in, and who tried', admin: true, async view() {
+    const s = await api('security'), safe = s.https && !s.untrusted_proxy, none = s.no_two_step;
+    return [h('.checkups', {},
+        check(safe, safe ? 'This connection is encrypted' : s.untrusted_proxy ? 'Your proxy isn’t trusted yet' : 'You opened this page without encryption', safe ? null : s.untrusted_proxy ? 'Fix it with one click under Server.' : s.public_url ? `Use ${s.public_url} instead.` : 'Set an https address under Server.', s.untrusted_proxy && h('button', { onclick: () => go('settings', 'server') }, 'Open Server')),
+        check(!none.length, none.length ? 'Two-step sign-in is off' : 'Every admin uses two-step sign-in', none.length ? `For ${none.join(', ')}. Admins can see and change everything, so each should turn it on under My sign-in.` : null, none.length && S.me.kind === 'web' && h('button', { onclick: () => go('settings', 'signin') }, 'Open My sign-in')),
+        check(s.https_only, s.https_only ? 'Passwords are only accepted over https' : 'Passwords are also accepted without https', s.https_only ? null : s.https ? 'Turn this on now that https works. Phones and Home Assistant keep working either way.' : 'Open this page over https to turn it on.',
+          (s.https_only || s.https) && h('button', { onclick: run(async () => { await api('server/https-only', 'PUT', { on: !s.https_only }); drawPanel(); }) }, s.https_only ? 'Turn off' : 'Turn on'))),
+      h('h2', {}, 'Signed-in browsers'), h('p.soft', {}, 'Browsers are signed out after 30 days without use. Phones are listed under Family and friends.'), h('.people', {}, s.sessions.map(x => sessionRow(x, true))),
+      h('h2', {}, 'Recent activity'), h('p.soft', {}, `You are visiting from ${s.you}. Kept for 90 days.`),
+      s.log.length ? h('ul.access', {}, s.log.map(l => { const [i, t] = LOG[l.what] || ['list', l.what]; return h('li', { className: ['wrong', 'wrong_code', 'blocked'].includes(l.what) ? 'bad' : '' }, icon(i), h('span', {}, h('strong', {}, l.name ? `${l.name}: ${t}` : t), h('small', {}, [dayClock(l.ts), l.ip, l.agent, l.note].filter(Boolean).join(', ')))); })) : h('p.soft', {}, 'Nothing yet.')];
   } },
   backups: { title: 'Backups', icon: 'disk', about: 'Nightly copies of everything', admin: true, async view() {
     const l = await api('backups'), c = S.config;
@@ -1019,14 +1030,50 @@ const SECTIONS = {
       l.length ? h('.people', {}, l.map(b => h('.person.plain', {}, h('span.who', {}, h('strong', {}, dayClock(b.made)), h('span.fresh', {}, `${b.name}, ${bytes(b.size)}`)), !native && h('a.btn', { href: `/api/backups/${b.name}`, download: b.name }, 'Download')))) : h('p.soft', {}, 'No backups yet.'),
       h('p.soft', {}, 'To put one back, see Updating and backup in the README. Backups contain everyone’s history, so store them somewhere private. The signing folder is not included.')];
   } },
-  signin: { title: 'My sign-in', icon: 'key', about: 'Password and signing out', when: () => S.me.kind === 'web', view() {
-    const err = h('p.err');
+  signin: { title: 'My sign-in', icon: 'key', about: 'Password, two-step, browsers', when: () => S.me.kind === 'web', async view() {
+    const err = h('p.err'), a = await api('me/access'), others = a.sessions.length > 1;
     return [h('form.fields', { onsubmit: async e => { e.preventDefault(); const f = e.target; try { await api('me/password', 'POST', { current: f.current.value, new: f.new.value }); f.reset(); err.textContent = ''; toast('Password changed. Other browsers were signed out.'); } catch (x) { err.textContent = x.message; } } },
       h('input', { type: 'text', autocomplete: 'username', value: S.me.username || '', hidden: true }),
       field('Current password', null, h('input', { type: 'password', name: 'current', required: true, autocomplete: 'current-password' })), field('New password', 'At least 10 characters.', h('input', { type: 'password', name: 'new', required: true, minLength: 10, autocomplete: 'new-password' })), err, h('.savebar', {}, h('button', { type: 'submit' }, 'Change password'))),
+      h('h2', {}, 'Two-step sign-in'), check(a.two_step, a.two_step ? 'On' : 'Off', a.two_step ? `${a.recovery_left} recovery ${a.recovery_left === 1 ? 'code' : 'codes'} left.${a.recovery_left < 3 ? ' Turn it off and on again to get new ones.' : ''}` : 'Asks for a code from your phone after the password, so a stolen password is not enough.',
+        a.two_step ? h('button', { onclick: twoStepOff }, 'Turn off') : h('button.primary', { onclick: twoStepForm }, 'Turn on')),
+      h('h2', {}, 'Where you’re signed in'), h('.people', {}, a.sessions.map(x => sessionRow(x))), others && h('p.soft', {}, 'Don’t recognize one? Sign it out, then change your password.'),
       h('button', { onclick: run(async () => { await api('logout', 'POST'); location.reload(); }) }, icon('exit'), 'Sign out')];
   } },
 };
+/* Which proxies may tell us who is really visiting. */
+function proxyFields(srv) {
+  const err = h('p.err'), save = async list => { await api('server/proxies', 'PUT', { proxies: list }); await api('me'); toast('Saved. No restart needed.'); drawPanel(); };
+  return [srv.untrusted_proxy && h('.warn.stack', {}, h('p', {}, `This page came through a proxy at ${srv.untrusted_proxy} that isn't trusted yet. Until it is, sign-ins aren't marked secure and every visitor looks like the same one.`),
+      h('button.primary', { onclick: run(() => save([...srv.proxies, srv.untrusted_proxy])) }, icon('shield'), `Trust ${srv.untrusted_proxy}`)),
+    h('form.fields', { onsubmit: async e => { e.preventDefault(); try { await save(e.target.proxies.value.split(/[\s,]+/).filter(Boolean)); } catch (x) { err.textContent = x.message; } } },
+      h('label', {}, 'Trusted proxies', h('.searchbox', {}, h('input', { name: 'proxies', value: srv.proxies.join(', '), placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: false }), h('button.wide', { type: 'submit' }, 'Save')), h('small', {}, 'Addresses of your reverse proxy, separated by commas. Only these are believed about who is visiting.')), err)];
+}
+/* ---- security ---- */
+const LOG = { signed_in: ['key', 'Signed in'], unlocked: ['lock', 'Opened server settings in the app'], wrong: ['alert', 'Wrong password'], wrong_code: ['alert', 'Wrong two-step code'], blocked: ['alert', 'Too many attempts, kept out'],
+  password: ['key', 'Changed a password'], two_step_on: ['shield', 'Turned on two-step sign-in'], two_step_off: ['alert', 'Turned off two-step sign-in'], admin: ['shield', 'Made someone an admin'], proxies: ['server', 'Changed the trusted proxies'],
+  https_on: ['lock', 'Passwords only over https: on'], https_off: ['alert', 'Passwords only over https: off'], phone: ['phone', 'Connected a phone'], ha: ['home', 'Connected Home Assistant'], backup: ['disk', 'Downloaded a backup'] };
+const sessionRow = (x, named) => h('.person.plain', {}, h('span.who', {}, h('strong', {}, named ? `${x.name}: ${x.label}` : x.label), h('span.fresh', {}, `${x.current ? 'This browser' : `Last used ${ago(x.last_used)}`}, signed in ${dayClock(x.created)}${x.ip && ` from ${x.ip}`}`)),
+  x.current ? h('span') : h('button.danger', { onclick: run(async () => { await api('sessions/' + x.id, 'DELETE'); toast('Signed out'); drawPanel(); }) }, 'Sign out'));
+const check = (ok, title, text, act) => h('.checkup', { className: 'checkup ' + (ok ? 'ok' : 'todo') }, icon(ok ? 'check' : 'alert'), h('span', {}, h('strong', {}, title), text && h('small', {}, text)), act || h('span'));
+function twoStepForm() {
+  const err = h('p.err'), pw = h('input', { type: 'password', name: 'password', required: true, autocomplete: 'current-password' });
+  open(h('form', { onsubmit: async e => { e.preventDefault(); try { scan(await api('me/two-step', 'POST', { password: pw.value })); } catch (x) { err.textContent = x.message; } } },
+    h('h1', {}, 'Two-step sign-in'), h('p', {}, 'After your password, Pring asks for a code from an authenticator app such as Google Authenticator, Aegis or 1Password. A stolen password is then not enough.'),
+    h('label', {}, 'Your Pring password', pw), err, h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, 'Continue'))));
+  const scan = k => { const bad = h('p.err'), box = h('input', { name: 'code', required: true, inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 10 });
+    open(h('form.pair', { onsubmit: async e => { e.preventDefault(); try { done((await api('me/two-step/confirm', 'POST', { code: box.value })).codes); } catch (x) { bad.textContent = x.message; } } },
+      h('h1', {}, 'Scan this with the app'), h('img', { src: k.qr, alt: 'Code for your authenticator app' }), h('p.soft', {}, 'Or enter this key by hand: ', h('code', {}, k.secret)), h('label', {}, 'The code it shows now', box), bad,
+      h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { type: 'submit' }, 'Turn on')))); box.focus(); };
+  const done = codes => { open(h('.pair', {}, h('h1', {}, 'Two-step sign-in is on'), h('p', {}, 'Save these recovery codes somewhere safe, away from your phone. Each works once if you lose the authenticator app. They are not shown again.'),
+    h('pre.recovery', {}, codes.join('\n')), h('.row', {}, h('button', { onclick: run(async () => { await navigator.clipboard.writeText(codes.join('\n')); toast('Copied'); }) }, 'Copy'), h('button.primary', { onclick: () => { dlg.close(); drawPanel(); } }, 'I saved them')))); };
+}
+function twoStepOff() {
+  const err = h('p.err'), pw = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
+  open(h('form', { onsubmit: async e => { e.preventDefault(); try { await api('me/two-step/off', 'POST', { password: pw.value }); dlg.close(); toast('Two-step sign-in is off'); drawPanel(); } catch (x) { err.textContent = x.message; } } },
+    h('h1', {}, 'Turn off two-step sign-in?'), h('p', {}, 'Your password alone will be enough to sign in.'), h('label', {}, 'Your Pring password', pw), err,
+    h('.row', {}, h('button', { type: 'button', onclick: () => dlg.close() }, 'Cancel'), h('button.danger', { type: 'submit' }, 'Turn off'))));
+}
 const canSee = x => x.admin ? S.me.admin : x.when();
 function unlockForm() {
   const err = h('p.err');
@@ -1105,9 +1152,10 @@ function gate(title, ...kids) {
 }
 function authForm(fields, button, path) {
   const err = h('p.err');
-  return h('form', { onsubmit: async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { await api(path, 'POST', b); location.pathname === '/manage' ? location.reload() : location.replace('/'); } catch (x) { err.textContent = x.message; } } },
+  return h('form', { onsubmit: async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { const r = await api(path, 'POST', b); if (r.need_code) { err.textContent = ''; const c = codeField(); e.target.querySelector('button').before(c); $('input', c).focus(); return; } location.pathname === '/manage' ? location.reload() : location.replace('/'); } catch (x) { err.textContent = x.message; } } },
     fields.map(([name, label, help, extra]) => h('label', {}, label, h('input', { name, required: true, ...extra }), help && h('small', {}, help))), err, h('button.primary', { type: 'submit' }, button));
 }
+const codeField = () => h('label', {}, 'Code from your authenticator app', h('input', { name: 'code', required: true, autocomplete: 'one-time-code', autocapitalize: 'none', maxLength: 20 }), h('small', {}, 'Lost it? A recovery code works too.'));
 function pairPage(info) {
   const code = decodeURIComponent(location.hash.slice(1));
   if (!code) return gate(info.name, h('p', {}, 'Scan the code shown on the server again. This link is missing its code.'));

@@ -961,11 +961,12 @@ const SECTIONS = {
       S.grown && list.length > 0 && h('.people', {}, list.map(r => { const p = who(r.user_id), place = S.places.find(x => x.id === r.place_id); return p && place && h('.person', {}, avatar(p), h('span.who', {}, h('strong', {}, `${p.name} at ${place.name} by ${at(r.by_min)}`), h('span.fresh', {}, [dayText(r.days), offText(p)].filter(Boolean).join('. '))), h('.row', {}, h('button', { onclick: () => offForm(p) }, icon('bed'), offText(p) || 'Off today'), r.mine && h('button.round', { onclick: () => routineForm(r), 'aria-label': `Edit ${p.name} at ${place.name}` }, icon('edit')))); })),
       h('h2', {}, 'Tell me about'), toggle('Arrivals and departures', 'When family comes and goes at your places. Choose who and where below.', mine.prefs.places, pref('places')), S.grown && toggle("People who didn't arrive", null, mine.prefs.routines, pref('routines')), toggle('Check-ins', 'When someone says they are OK', mine.prefs.checkins, pref('checkins')), toggle('Trips', 'When someone is on the way, and when they get there', mine.prefs.trips, pref('trips')),
       S.grown && toggle('Speeding', 'Only for people with a speed alert set by an admin, under Family and friends', mine.prefs.speed, pref('speed')), toggle('Low battery', `When a phone drops to ${S.config.low_battery_pct ?? 15}%`, mine.prefs.battery, pref('battery')), toggle('Silent phones', `When a phone hasn't reported for ${span((S.config.quiet_alert_min ?? 60) * 6e4)}, or location is turned off on it`, mine.prefs.quiet, pref('quiet')),
-      native && line('Sounds', 'Choose the sound for pings and alerts', h('button', { onclick: run(() => usesPhone('sounds')) }, 'Open')),
+      native && line('Sounds', 'A sound for each kind of alert', h('button', { onclick: run(() => S.phone?.tones ? go('settings', 'sounds') : usesPhone('sounds')) }, 'Choose')),
       h('h2', {}, 'Arrivals and departures'), h('p.soft', {}, 'On for the whole family at every place, unless you change it here.'),
       h('.people', {}, S.places.map(p => { const n = mine.watches.filter(w => w.place_id === p.id).map(w => who(w.target)?.name).filter(Boolean); return h('.person', {}, h('.dot.place', {}, placeIcon(p.icon)), h('span.who', {}, h('strong', {}, p.name), h('span.fresh', {}, n.length ? n.join(', ') : 'No alerts')), h('button', { onclick: run(() => placeAlerts(p)) }, 'Choose')); })),
       !S.places.length && h('p.soft', {}, 'No places yet. Add one under Places.')];
   } },
+  sounds: { title: 'Sounds', icon: 'loud', about: 'Pings, rings, messages, alarms', when: () => native && S.phone?.tones, async view() { return soundRows(await usesPhone('tones')); } },
   safety: { title: 'Safety and trips', icon: 'shield', about: 'Crash detection, automatic trip mode', when: () => native, async view() {
     const st = S.phone = await usesPhone('status');
     return [toggle('Automatic trip mode', 'Shares your arrival time by itself when Google Maps is guiding you. Off unless you want it: Android can only do this with notification access, and warns about that. On my way does the same without it.', st.nav, async v => { const r = await usesPhone('navigation', { on: v }); if (r.settings) toast('Turn on Pring in the list that opened'); }),
@@ -1048,6 +1049,22 @@ function proxyFields(srv) {
       h('button.primary', { onclick: run(() => save([...srv.proxies, srv.untrusted_proxy])) }, icon('shield'), `Trust ${srv.untrusted_proxy}`)),
     h('form.fields', { onsubmit: async e => { e.preventDefault(); try { await save(e.target.proxies.value.split(/[\s,]+/).filter(Boolean)); } catch (x) { err.textContent = x.message; } } },
       h('label', {}, 'Trusted proxies', h('.searchbox', {}, h('input', { name: 'proxies', value: srv.proxies.join(', '), placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: false }), h('button.wide', { type: 'submit' }, 'Save')), h('small', {}, 'Addresses of your reverse proxy, separated by commas. Only these are believed about who is visiting.')), err)];
+}
+/* Every kind of alert has its own sound on this phone. */
+function soundRows(st) {
+  const redraw = r => { if (S.view === 'settings' && S.section === 'sounds') $('.sectionbody').replaceChildren(...soundRows(r)); };
+  const change = k => {
+    const err = h('p.err'); let pick = k.tone;
+    const own = st.tones.some(t => t.id === k.tone) || k.tone === 'silent';
+    const row = (id, name) => h('label.tone', {}, h('input', { type: 'radio', name: 'tone', value: id, checked: id === k.tone, onclick: () => { pick = id; usesPhone(id === 'silent' ? 'tone-stop' : 'tone-play', { tone: id }); } }), h('span', {}, name, id === k.usual && h('small', {}, 'Usual')), id !== 'silent' && icon('loud'));
+    const done = r => { dlg.close(); redraw(r); toast(`${k.title}: ${r.kinds.find(x => x.id === k.id).name}`); };
+    open(h('form', { onsubmit: async e => { e.preventDefault(); usesPhone('tone-stop'); if (pick === k.tone) return dlg.close(); try { done(await usesPhone('tone-set', { kind: k.id, tone: pick })); } catch (x) { err.textContent = x.message; } } },
+      h('h1', {}, k.title), h('p.soft', {}, 'Tap one to hear it at your media volume.'), h('.tones', { role: 'radiogroup', 'aria-label': 'Sound' }, !own && row(k.tone, k.name), ...st.tones.map(t => row(t.id, t.name)), k.silent && row('silent', 'Silent')),
+      h('button', { type: 'button', onclick: async () => { try { const r = await usesPhone('tone-pick', { kind: k.id }); if (r.kinds.find(x => x.id === k.id).tone !== k.tone) done(r); } catch (x) { err.textContent = x.message; } } }, icon('phone'), 'Choose from this phone'), err,
+      h('.row', {}, h('button', { type: 'button', onclick: () => { usesPhone('tone-stop'); dlg.close(); } }, 'Cancel'), h('button.primary', { type: 'submit' }, 'Use this sound'))));
+  };
+  return [h('p.soft', {}, 'These are for this phone only.'), h('.soundlist', {}, st.kinds.map(k => line(k.title, k.about, h('button', { onclick: () => change(k), 'aria-label': `Sound for ${k.title}: ${k.name}` }, icon(k.off ? 'alert' : 'loud'), k.off ? 'Turned off' : k.name)))),
+    line('Vibration, pop-ups and turned-off alerts', 'In Android’s own settings for Pring', h('button', { onclick: run(() => usesPhone('sounds')) }, 'Open'))];
 }
 /* ---- security ---- */
 const LOG = { signed_in: ['key', 'Signed in'], unlocked: ['lock', 'Opened server settings in the app'], wrong: ['alert', 'Wrong password'], wrong_code: ['alert', 'Wrong two-step code'], blocked: ['alert', 'Too many attempts, kept out'],

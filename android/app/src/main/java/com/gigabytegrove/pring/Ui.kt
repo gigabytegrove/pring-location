@@ -19,7 +19,7 @@ import java.util.zip.ZipFile
  */
 object Ui {
     /** What the screens can ask of this app. Raise it when adding an "app/..." request, and "needs" in version.json when the screens depend on it. */
-    const val API = 1
+    const val API = 2
     private const val LIMIT = 80L * 1024 * 1024
     private lateinit var root: File
     @Volatile private var dir: File? = null

@@ -250,6 +250,34 @@ class PringTest {
         } finally { Ui.own = was; apk = null; onOffer = null; settle(); Engine.visible = 0; Updater.offered(null); Engine.store.apply { uiCode = 0; uiGood = 0; uiBad = 0 }; Ui.init(app) }
     }
 
+    @Test fun everyAlertHasItsOwnSound() {
+        val m = app.getSystemService(android.app.NotificationManager::class.java); val s = Engine.store
+        fun sound(k: Tones.Kind) = m.getNotificationChannel(Notify.channel(k))?.sound?.toString()
+        assertEquals("no two alike", Tones.Kind.entries.size, Tones.Kind.entries.map { Tones.current(app, it) }.toSet().size)
+        Tones.own.keys.forEach { assertTrue(it, app.resources.getIdentifier(it, "raw", app.packageName) != 0) }
+
+        // Coming from an older version: its channels go, and what the person had set on them stays.
+        m.deleteNotificationChannel(Notify.channel(Tones.Kind.NEWS))
+        m.createNotificationChannel(android.app.NotificationChannel("news", "Old", android.app.NotificationManager.IMPORTANCE_LOW)); Notify.channels(app)
+        assertNull(m.getNotificationChannel("news")); assertEquals(android.app.NotificationManager.IMPORTANCE_LOW, m.getNotificationChannel(Notify.channel(Tones.Kind.NEWS)).importance)
+
+        val before = Notify.channel(Tones.Kind.PING); assertTrue(sound(Tones.Kind.PING)!!.endsWith("/raw/pring"))
+        Tones.set(app, Tones.Kind.PING, "doorbell")
+        assertNull("the old one is gone", m.getNotificationChannel(before)); assertTrue(sound(Tones.Kind.PING)!!.endsWith("/raw/doorbell")); assertEquals("doorbell", Tones.current(app, Tones.Kind.PING))
+        Notify.ping("tone", "Brad"); assertEquals(Notify.channel(Tones.Kind.PING), m.activeNotifications.first { it.tag == "tone" }.notification.channelId); Notify.pingDone("tone")
+        Tones.set(app, Tones.Kind.PING, Tones.SILENT); assertNull(sound(Tones.Kind.PING)); assertEquals(Tones.SILENT, Tones.current(app, Tones.Kind.PING))
+        Tones.set(app, Tones.Kind.PING, "content://media/internal/audio/media/7"); assertEquals("content://media/internal/audio/media/7", sound(Tones.Kind.PING))
+        // Alarms can't be silenced, and nothing but a tone or a sound of the phone is accepted.
+        for ((k, t) in listOf(Tones.Kind.HELP to Tones.SILENT, Tones.Kind.FIND to Tones.SILENT, Tones.Kind.PING to "file:///data/x", Tones.Kind.PING to "https://x.test/a.ogg"))
+            assertThrows(IllegalArgumentException::class.java) { Tones.set(app, k, t) }
+        Tones.set(app, Tones.Kind.FIND, "sonar"); assertEquals("bells", Tones.current(app, Tones.Kind.RING)); assertEquals("sonar", Tones.current(app, Tones.Kind.FIND))
+        val l = Tones.list(app).getJSONArray("kinds"); assertEquals("Sonar", l.getJSONObject(2).getString("name")); assertFalse(l.getJSONObject(2).getBoolean("silent"))
+
+        val kept = listOf(s.server, s.token, s.person); val id = s.personId; val cfg = s.config; s.clear()
+        assertEquals("kept when leaving a server", "sonar", Tones.current(app, Tones.Kind.FIND)); s.server = kept[0]; s.token = kept[1]; s.person = kept[2]; s.personId = id; s.config = cfg
+        Tones.set(app, Tones.Kind.PING, "pring"); Tones.set(app, Tones.Kind.FIND, "whistle")
+    }
+
     @Test fun thePackedScreensFitThisApp() = assertTrue(JSONObject(app.assets.open("version.json").reader().readText()).getInt("needs") <= Ui.API)
 
     private fun at(h: Int, m: Int) = java.util.Calendar.getInstance().apply { set(2026, 8, 14, h, m, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis

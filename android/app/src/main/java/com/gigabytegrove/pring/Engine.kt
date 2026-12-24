@@ -231,7 +231,7 @@ object Engine {
         val id = s.getString("id")
         if (id in store.silenced || !announced.add(id)) return
         Notify.sos(id, s.getString("name"))
-        Siren.start(ctx)
+        Siren.start(ctx, Tones.Kind.HELP)
         reply(id, "delivered")
     }
 

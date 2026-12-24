@@ -23,24 +23,34 @@ object Notify {
     const val TRACKING_ID = 1
     private const val ATTENTION_ID = 2
     private const val UPDATE_ID = 6
-    const val TRACKING = "tracking"; private const val PING = "ping"; private const val HELP = "help"; private const val STATUS = "status"; private const val NEWS = "news"; private const val MESSAGES = "messages"
+    const val TRACKING = "tracking"; private const val HELP = "help"; private const val STATUS = "status"
     private val c get() = Engine.ctx
 
     fun channels(c: Context) {
         val m = c.getSystemService(NotificationManager::class.java)
         m.createNotificationChannel(NotificationChannel(TRACKING, c.getString(R.string.ch_tracking), NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
-        m.createNotificationChannel(NotificationChannel(PING, c.getString(R.string.ch_ping), NotificationManager.IMPORTANCE_HIGH).apply {
-            setSound(Uri.parse("android.resource://${c.packageName}/${R.raw.pring}"), AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-            enableVibration(true); vibrationPattern = longArrayOf(0, 250, 120, 250, 120, 500)
-        })
-        m.createNotificationChannel(NotificationChannel(NEWS, c.getString(R.string.ch_news), NotificationManager.IMPORTANCE_DEFAULT))
-        m.createNotificationChannel(NotificationChannel(MESSAGES, c.getString(R.string.ch_messages), NotificationManager.IMPORTANCE_HIGH))
+        for (k in Tones.Kind.entries) sounding(c, m, k)
+        listOf("ping", "news", "messages").forEach(m::deleteNotificationChannel) // from before 1.8, all with the same sounds
         // Silent on purpose: Siren plays the alarm, looping, on the alarm volume.
         m.createNotificationChannel(NotificationChannel(HELP, c.getString(R.string.ch_help), NotificationManager.IMPORTANCE_HIGH).apply {
             setSound(null, null); lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setBypassDnd(true)
         })
         m.createNotificationChannel(NotificationChannel(STATUS, c.getString(R.string.ch_status), NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    fun channel(k: Tones.Kind) = "${k.id}.${Engine.store.channel(k.id)}"
+    /** Android never lets an app change a channel's sound, so another sound means another channel. What the person set on the old one is kept. */
+    private fun sounding(c: Context, m: NotificationManager, k: Tones.Kind) {
+        val id = channel(k); if (k.channel == null || m.getNotificationChannel(id) != null) return
+        val old = m.notificationChannels.filter { it.id == k.id || it.id.startsWith("${k.id}.") }
+        m.createNotificationChannel(NotificationChannel(id, c.getString(k.title), old.lastOrNull()?.importance ?: k.channel).apply {
+            description = c.getString(k.about)
+            setSound(Tones.uri(c, Engine.store.tone(k.id) ?: k.usual), AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .setUsage(if (k == Tones.Kind.PING) AudioAttributes.USAGE_NOTIFICATION_RINGTONE else AudioAttributes.USAGE_NOTIFICATION).build())
+            enableVibration(old.lastOrNull()?.shouldVibrate() ?: true)
+            if (k == Tones.Kind.PING) vibrationPattern = longArrayOf(0, 250, 120, 250, 120, 500)
+        })
+        old.forEach { m.deleteNotificationChannel(it.id) }
     }
 
     private fun post(id: Int, tag: String?, n: Notification) = try { NotificationManagerCompat.from(c).notify(tag, id, n) } catch (e: SecurityException) { Log.w("Pring", "Notifications are not allowed", e) }
@@ -62,11 +72,12 @@ object Notify {
     fun ping(id: String, from: String) {
         val ok = PendingIntent.getBroadcast(c, id.hashCode(), Intent(c, ReplyReceiver::class.java).setAction("ping").putExtra("id", id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        post(3, id, NotificationCompat.Builder(c, PING).setSmallIcon(R.drawable.ic_notify).setContentTitle(c.getString(R.string.ping_title, from))
+        post(3, id, NotificationCompat.Builder(c, channel(Tones.Kind.PING)).setSmallIcon(R.drawable.ic_notify).setContentTitle(c.getString(R.string.ping_title, from))
             .setContentText(c.getString(R.string.ping_text)).setPriority(NotificationCompat.PRIORITY_MAX).setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true).addAction(0, c.getString(R.string.im_ok), ok)
             .setContentIntent(open(MainActivity::class.java, id.hashCode()) { action = "ping:$id"; putExtra("ping", id) }).build())
     }
+    private val WORRIES = setOf("missing", "speed", "low_battery", "quiet", "location_off")
     fun notice(n: org.json.JSONObject) {
         val name = n.getString("name"); val place = n.optString("place"); val value = n.optString("value")
         val time = android.text.format.DateUtils.formatDateTime(c, n.getLong("ts"), android.text.format.DateUtils.FORMAT_SHOW_TIME)
@@ -84,7 +95,7 @@ object Notify {
             "low_battery" -> c.getString(R.string.n_battery, name, value); "quiet" -> c.getString(R.string.n_quiet, name)
             "location_off" -> c.getString(R.string.n_off, name); else -> return // from a newer server
         }
-        post(7, n.getString("id"), NotificationCompat.Builder(c, NEWS).setSmallIcon(R.drawable.ic_notify).setContentTitle(text).setContentText(more)
+        post(7, n.getString("id"), NotificationCompat.Builder(c, channel(if (kind in WORRIES) Tones.Kind.CARE else Tones.Kind.NEWS)).setSmallIcon(R.drawable.ic_notify).setContentTitle(text).setContentText(more)
             .setWhen(n.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).apply {
                 // Home sick? One tap ends today's alerts about them, for everyone.
                 if (kind == "missing") addAction(0, c.getString(R.string.off_today), PendingIntent.getBroadcast(c, 20_000 + n.getInt("user_id"), Intent(c, ReplyReceiver::class.java).setAction("off")
@@ -95,7 +106,7 @@ object Notify {
 
     fun message(m: org.json.JSONObject) {
         val from = m.getString("from_name")
-        post(9, m.getString("id"), NotificationCompat.Builder(c, MESSAGES).setSmallIcon(R.drawable.ic_notify).setContentTitle(if (m.isNull("to_user")) c.getString(R.string.to_family, from) else from)
+        post(9, m.getString("id"), NotificationCompat.Builder(c, channel(Tones.Kind.MESSAGE)).setSmallIcon(R.drawable.ic_notify).setContentTitle(if (m.isNull("to_user")) c.getString(R.string.to_family, from) else from)
             .setContentText(m.getString("text")).setStyle(NotificationCompat.BigTextStyle().bigText(m.getString("text"))).setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setWhen(m.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 12) { action = "messages"; putExtra("open", "messages") }).build())
     }
@@ -112,7 +123,7 @@ object Notify {
     }
     fun ringOver(r: Ring.Call, missed: Boolean) {
         NotificationManagerCompat.from(c).cancel(10)
-        if (missed) post(11, r.id, NotificationCompat.Builder(c, PING).setSmallIcon(R.drawable.ic_notify).setContentTitle(c.getString(R.string.ring_missed, r.from)).setContentText(r.message)
+        if (missed) post(11, r.id, NotificationCompat.Builder(c, channel(Tones.Kind.PING)).setSmallIcon(R.drawable.ic_notify).setContentTitle(c.getString(R.string.ring_missed, r.from)).setContentText(r.message)
             .setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 1)).build())
     }
 
@@ -165,24 +176,25 @@ object Notify {
 }
 
 /** The looping alarm for someone else's call for help. */
-object Siren : Looping(R.raw.siren, 5 * 60_000L)
+object Siren : Looping("siren", 5 * 60_000L)
 /** Its friendlier sister, for urgent pings and lost phones. Ring.kt decides when it stops. */
-object Ringer : Looping(R.raw.pring, Ring.MAX + 10_000)
+object Ringer : Looping("bells", Ring.MAX + 10_000)
 
 /** Uses the alarm volume, so it sounds in silent mode. */
-open class Looping(private val sound: Int, private val limit: Long) {
+open class Looping(private val fallback: String, private val limit: Long) {
     private val main = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
     private var buzz: Vibrator? = null
     private val stopper = Runnable { halt() }
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
 
-    fun start(c: Context) { main.post {
+    fun start(c: Context, k: Tones.Kind) { main.post {
         if (buzz != null) return@post
         @Suppress("DEPRECATION")
         buzz = (c.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator).also { it.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 700, 300), 0), attrs) }
-        val own = Uri.parse("android.resource://${c.packageName}/$sound")
-        for (uri in listOf(own, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))) {
+        Tones.stopPreview()
+        // A sound from the phone can disappear. An alarm has to sound anyway.
+        for (uri in listOf(Tones.uri(c, Tones.current(c, k)), Tones.uri(c, fallback), RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))) {
             val p = MediaPlayer()
             try { p.setAudioAttributes(attrs); p.setDataSource(c, uri ?: continue); p.isLooping = true; p.prepare(); p.start(); player = p; break }
             catch (e: Exception) { p.release(); Log.e("Pring", "Could not play $uri", e) }

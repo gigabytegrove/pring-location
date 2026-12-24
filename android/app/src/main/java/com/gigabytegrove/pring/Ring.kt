@@ -20,7 +20,7 @@ object Ring {
 
     fun start(c: Call) { main.post {
         now = c; main.removeCallbacks(giveUp); main.postDelayed(giveUp, MAX)
-        loudest(); Ringer.start(Engine.ctx); Notify.ring(c); Engine.refreshScreens()
+        loudest(); Ringer.start(Engine.ctx, if (c.message.isEmpty()) Tones.Kind.FIND else Tones.Kind.RING); Notify.ring(c); Engine.refreshScreens()
     } }
     /** The server says the sender stopped it. */
     fun cancel(id: String) { main.post { if (now?.id == id) stop(answered = false) } }

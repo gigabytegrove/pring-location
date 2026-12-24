@@ -55,8 +55,18 @@ class Store(ctx: Context) {
 
     val paired get() = server != null && token != null
     fun seconds(key: String, default: Int) = config.optInt(key, default).coerceIn(5, 86400) * 1000L
-    /** Leaving a server. The screens belong to the app, not to the server, so they stay. */
-    fun clear() { val keep = listOf(uiCode, uiGood, uiBad); val made = uiMade; p.edit(commit = true) { clear() }; uiMade = made; uiCode = keep[0]; uiGood = keep[1]; uiBad = keep[2] }
+    /** Leaving a server. The screens and sounds belong to the phone, not to the server, so they stay. */
+    fun clear() {
+        val keep = listOf(uiCode, uiGood, uiBad); val made = uiMade; val sounds = p.all.filterKeys { it.startsWith("tone_") || it.startsWith("chan_") }
+        p.edit(commit = true) { clear(); sounds.forEach { (k, v) -> if (v is Int) putInt(k, v) else putString(k, v as String) } }
+        uiMade = made; uiCode = keep[0]; uiGood = keep[1]; uiBad = keep[2]
+    }
+
+    /** The sound chosen for one kind of alert, and how many times it was changed. See Tones.kt. */
+    fun tone(kind: String) = str("tone_$kind")
+    fun setTone(kind: String, tone: String) = put("tone_$kind", tone)
+    fun channel(kind: String) = p.getInt("chan_$kind", 1)
+    fun setChannel(kind: String, n: Int) = p.edit(commit = true) { putInt("chan_$kind", n) }
 }
 
 /** Fixes waiting to be uploaded. Nothing is dropped while the phone is offline (up to about a month at 15 s). */

@@ -1,4 +1,4 @@
-import { face, AVATAR_NAMES, PET_KEYS, PEOPLE_KEYS, TONE_KEYS, TONE_COLOR, PLACE_ICONS } from './family.js';
+import { face, AVATAR_NAMES, PET_KEYS, PEOPLE_KEYS, TONE_KEYS, TONE_COLOR, PLACE_ICONS, SYMBOLS } from './family.js';
 const L = window.L;
 const $ = (s, r = document) => r.querySelector(s);
 const app = $('#app'), dlg = $('#dialog');
@@ -26,14 +26,30 @@ const ICONS = {
   sliders: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>', plus: '<path d="M12 5v14M5 12h14"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>', clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', move: '<path d="M6 17l5-5-5-5M13 17l5-5-5-5"/>',
   fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>', phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/>',
-  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2v.1"/>', exit: '<path d="M13 4h6v16h-6M10 8l-4 4 4 4M6 12h9"/>', save: '<path d="M6 4h12v16l-6-4-6 4z"/>',
+  camera: '<path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z"/><circle cx="12" cy="13" r="3.5"/>', search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>', alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16.2v.1"/>', exit: '<path d="M13 4h6v16h-6M10 8l-4 4 4 4M6 12h9"/>', save: '<path d="M6 4h12v16l-6-4-6 4z"/>',
   home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14c1.5 2.5 5.5 2.5 7 0M9 9.5v.1M15 9.5v.1"/>', check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>', help: '<path d="M12 3l10 17.5H2z"/><path d="M12 10v4.5M12 17.5v.1"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>', key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>', stop: '<circle cx="12" cy="12" r="3.5"/><circle cx="12" cy="12" r="8.5"/>',
 };
 function icon(name) { const t = document.createElement('template'); t.innerHTML = `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`; return t.content.firstChild; }
 /* These two take only drawings that ship with the app, never text from a person. */
 function draw(svg, box, cls) { const t = document.createElement('template'); t.innerHTML = `<svg class="${cls}" viewBox="0 0 ${box} ${box}" aria-hidden="true">${svg}</svg>`; return t.content.firstChild; }
 const placeIcon = key => draw((PLACE_ICONS[key] || PLACE_ICONS.star)[1], 24, 'glyph');
+/* Inside the Android app this page comes from the phone itself, and the app fetches, saves and replays data for it. */
+const native = window.pringNative, waiting = new Map();
+let calls = 0;
+if (native) native.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); w?.(m); }
+  else if (m.live) { S.live = true; receive(m.live); }
+  else if (m.local) receive({ type: 'person', person: m.local });
+  else if (m.online === false && S.live) { S.live = false; S.asOf = Date.now(); offline(); }
+};
+const askNative = (path, method, body) => new Promise(ok => { const id = ++calls; waiting.set(id, ok); native.postMessage(JSON.stringify({ id, path, method, body })); });
 async function api(path, method = 'GET', body) {
+  if (native) {
+    const m = await askNative(path, method, body);
+    if (m.error) throw new Error(m.error);
+    return m.saved ? { ...m.data, saved: m.saved } : m.data;
+  }
   let r;
   try {
     r = await fetch('/api/' + path, { method, headers: { 'X-Pring': '1', ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
@@ -59,6 +75,8 @@ function span(ms) {
   const hr = Math.floor(m / 60);
   return hr < 48 ? `${hr} h ${m % 60} min` : `${Math.floor(hr / 24)} days ${hr % 24} h`;
 }
+/* While disconnected, times are measured from the last moment we know about, not from now. */
+const ref = () => S.live || !S.asOf ? now() : S.asOf;
 const ago = ts => { const s = (now() - ts) / 1000; return s < 5 ? 'just now' : s < 60 ? `${Math.round(s)} s ago` : `${span(s * 1000)} ago`; };
 const imperial = () => S.config.units === 'imperial';
 const speed = v => imperial() ? `${Math.round(v * 2.23694)} mph` : `${Math.round(v * 3.6)} km/h`;
@@ -66,39 +84,55 @@ const far = m => imperial() ? (m < 160 ? `${Math.round(m * 3.28084)} ft` : `${(m
 const localInput = ts => { const d = new Date(ts - new Date(ts).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 
 /* ---- state ---- */
-const S = { me: null, people: [], places: [], sos: [], config: {}, skew: 0, view: 'people', sel: null, hist: null, scrub: null, pings: {}, live: false };
+const S = { me: null, people: [], places: [], sos: [], config: {}, skew: 0, view: 'people', sel: null, hist: null, scrub: null, pings: {}, live: false, asOf: 0 };
 const who = id => S.people.find(p => p.id === id);
-const isStale = p => !p.last_seen || now() - p.last_seen > S.config.offline_after_s * 1000;
+const isStale = p => !p.local && (!p.last_seen || ref() - p.last_seen > S.config.offline_after_s * 1000);
 function whereText(p) {
   if (!p.paired && !p.fix) return 'No phone connected';
   if (p.gps === 'no_permission') return "The app isn't allowed to use location";
   if (p.gps === 'off') return 'Location is turned off on their phone';
   if (!p.fix) return 'Waiting for a first location';
-  const t = p.spot ? span(now() - p.spot.since) : '';
+  if (!p.spot) return p.fix.speed > 1 ? `On the move at ${speed(p.fix.speed)}` : 'Away from saved places';
+  const t = span((p.local ? now() : ref()) - p.spot.since);
   if (p.spot?.kind === 'place') return `${p.spot.name} for ${t}`;
   if (p.spot?.kind === 'stop') return `Stopped for ${t}`;
   const v = p.fix.speed > 1 && !isStale(p) ? ` at ${speed(p.fix.speed)}` : '';
   return `On the move${v}`;
 }
 const whereIcon = p => p.gps === 'off' || p.gps === 'no_permission' ? 'alert' : !p.fix ? 'phone' : p.spot?.kind === 'place' ? 'pin' : p.spot?.kind === 'stop' ? 'stop' : 'move';
-const avatar = (p, cls = '') => h('.dot' + cls + (p.last_seen && isStale(p) ? '.stale' : ''), { style: { '--c': p.color }, 'aria-hidden': 'true' }, draw(face(p.avatar), 64, 'face'));
-const freshText = p => !p.last_seen ? '' : isStale(p) ? `No signal, last seen ${ago(p.last_seen)}` : `Updated ${ago(p.last_seen)}`;
+const avatar = (p, cls = '') => h('.dot' + cls + (p.last_seen && isStale(p) ? '.stale' : ''), { style: { '--c': p.color }, 'aria-hidden': 'true' }, portrait(p));
+/* A photo, a drawn face, a symbol, or initials. */
+function portrait(p) {
+  const [kind, rest] = (p.avatar || '').split('-');
+  if (kind === 'photo') return h('img.face', { src: p.preview || `/api/people/${p.id}/photo/${rest}`, alt: '' });
+  if (kind === 'sym' && SYMBOLS[rest]) return h('span.solid', {}, draw(SYMBOLS[rest][1], 24, 'glyph'));
+  if (kind === 'initials') return h('span.solid', {}, initials(p.name));
+  return draw(face(p.avatar), 64, 'face');
+}
+const initials = n => (n || '?').trim().split(/\s+/).map(w => [...w][0]).slice(0, 2).join('').toUpperCase();
+const freshText = p => p.local ? 'Live from this phone' : !p.last_seen ? '' : !S.live && S.asOf ? `As of ${now() - p.last_seen < 72e6 ? clock(p.last_seen) : dayClock(p.last_seen)}` : isStale(p) ? `No signal, last seen ${ago(p.last_seen)}` : `Updated ${ago(p.last_seen)}`;
 
 /* ---- live connection ---- */
 let sock, retry = 1000;
 function connect() {
+  if (native) return native.postMessage(JSON.stringify({ watch: true }));
   sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`);
   sock.onmessage = e => { const m = JSON.parse(e.data); receive(m); };
   sock.onclose = e => {
-    S.live = false; drawAlerts();
+    if (S.live) S.asOf = Date.now();
+    S.live = false; offline();
     if (e.code === 4401) return location.reload();
     setTimeout(connect, retry); retry = Math.min(retry * 2, 20000);
   };
 }
+function offline() { drawAlerts(); drawPins(); if (S.view === 'people') drawPanel(); if (S.view === 'person') drawHead(); }
 function receive(m) {
   if (m.type === 'state') {
+    const back = !S.live || S.redo; S.redo = false;
     const first = !S.people.length;
-    Object.assign(S, { people: m.people, places: m.places, sos: m.sos, config: m.config, skew: m.now - Date.now(), live: true });
+    Object.assign(S, { people: m.people, places: m.places, sos: m.sos, config: m.config, live: !m.saved });
+    if (m.saved) { S.asOf = m.now; S.redo = true; } else S.skew = m.now - Date.now();
+    if (back && !m.saved) tiles?.redraw();
     retry = 1000;
     if (S.sel && !who(S.sel)) go('people');
     drawPlaces(); drawPins(); drawAlerts();
@@ -106,6 +140,10 @@ function receive(m) {
     if (['people', 'places', 'person'].includes(S.view)) drawPanel();
     if (S.view === 'person') loadHistory();
   } else if (m.type === 'person') {
+    if (m.person.local) { // our own position, straight from this phone's GPS while the server is out of reach
+      const old = who(m.person.id), f = m.person.fix, at = S.places.find(p => map.distance([p.lat, p.lon], [f.lat, f.lon]) <= p.radius);
+      m.person.spot = at ? { kind: 'place', place_id: at.id, name: at.name, since: old?.spot?.place_id === at.id ? old.spot.since : now() } : null;
+    }
     const i = S.people.findIndex(p => p.id === m.person.id);
     if (i < 0) S.people.push(m.person); else S.people[i] = m.person;
     drawPins();
@@ -127,7 +165,7 @@ function receive(m) {
 }
 
 /* ---- map ---- */
-let map, pins = {}, placeLayer, trail, ghost, halo, draft;
+let map, tiles, pins = {}, placeLayer, trail, ghost, halo, draft;
 const phoneSize = matchMedia('(max-width:760px)');
 /* The panel, sheet and time bar float over the map: keep what matters in the part you can see. */
 function clear() {
@@ -139,7 +177,7 @@ const look = (at, zoom, animate = true) => map.fitBounds([at, at], { ...clear(),
 function visibleCenter() { const c = clear(), z = map.getSize(); return map.containerPointToLatLng([(c.paddingTopLeft[0] + z.x - c.paddingBottomRight[0]) / 2, (c.paddingTopLeft[1] + z.y - c.paddingBottomRight[1]) / 2]); }
 function makeMap(el) {
   map = L.map(el, { zoomControl: false, maxZoom: 19 }).setView([39.5, -98.35], 4);
-  L.tileLayer('/tiles/{z}/{x}/{y}.png', { maxZoom: 19, attribution: S.config.tile_attribution }).addTo(map);
+  tiles = L.tileLayer('/tiles/{z}/{x}/{y}.png', { maxZoom: 19, attribution: S.config.tile_attribution }).addTo(map);
   map.attributionControl.setPrefix(false).setPosition('topright');
   placeLayer = L.layerGroup().addTo(map); trail = L.layerGroup().addTo(map);
   new ResizeObserver(() => map.invalidateSize()).observe(el);
@@ -242,7 +280,7 @@ async function sendPing(p) {
 }
 function pingButton(p, label) {
   const x = S.pings[p.id], waiting = x && !x.answered;
-  const b = h('button.ping' + (waiting ? '.busy' : ''), { disabled: !!waiting, onclick: run(() => sendPing(p)) }, icon(x?.answered ? 'check' : 'bell'), label || PING.of(p.id));
+  const b = h('button.ping' + (waiting ? '.busy' : ''), { disabled: !!waiting || !S.live, onclick: run(() => sendPing(p)) }, icon(x?.answered ? 'check' : 'bell'), S.live ? label || PING.of(p.id) : 'Offline');
   b.dataset.key = 'ping' + p.id; return b;
 }
 const canConnect = p => S.me.kind === 'web' && (S.me.admin || p.id === S.me.id);
@@ -263,26 +301,57 @@ function peopleView() {
   ];
 }
 function lookForm() {
-  const p = who(S.me.id); let key = p.avatar, color = p.color;
-  open(h('.pair', {}, h('h1', {}, 'My icon'), lookPicker(key, color, (k, c) => { key = k; color = c; }),
-    h('.row', {}, h('button', { onclick: () => dlg.close() }, 'Cancel'), h('button.primary', { onclick: run(async () => { await api('me/look', 'PUT', { avatar: key, color }); dlg.close(); }) }, 'Save'))));
+  const p = who(S.me.id), look = { avatar: p.avatar, color: p.color };
+  open(h('.pair', {}, h('h1', {}, 'My icon'), lookPicker(p, look), h('.row', {}, h('button', { onclick: () => dlg.close() }, 'Cancel'),
+    h('button.primary', { onclick: run(async () => { const avatar = await sendPhoto(p.id, look); await api('me/look', 'PUT', { avatar, color: look.color }); dlg.close(); }) }, 'Save'))));
 }
-/* Family face or animal, skin tone, and color. */
-function lookPicker(key, color, changed) {
-  let [k, tone = '2'] = (key || 'bear').split('-');
-  const box = h('.looks');
-  const pick = () => {
-    const isPet = PET_KEYS.includes(k), full = isPet ? k : `${k}-${tone}`; changed(full, color);
-    const had = document.activeElement?.closest('.looks') && document.activeElement.dataset.key;
-    const opt = (cls, id, label, on, set, ...kids) => { const b = h('button.' + cls, { type: 'button', 'aria-label': label, title: label, onclick: () => { set(); pick(); } }, ...kids); b.setAttribute('aria-pressed', on); b.dataset.key = id; return b; };
-    box.style.setProperty('--c', color);
-    box.replaceChildren(
-      h('.faces', {}, [...PEOPLE_KEYS, ...PET_KEYS].map(x => opt('faceopt', x, AVATAR_NAMES[x], x === k, () => k = x, h('.dot', {}, draw(face(PET_KEYS.includes(x) ? x : `${x}-${tone}`), 64, 'face'))))),
-      !isPet && h('.swatches', { role: 'group', 'aria-label': 'Skin tone' }, TONE_KEYS.map(t => { const b = opt('swatch', 't' + t, `Skin tone ${t}`, t === tone, () => tone = t); b.style.setProperty('--s', TONE_COLOR(t)); return b; })),
-      h('.swatches', { role: 'group', 'aria-label': 'Color' }, [...new Set([...COLORS, color])].map((c, i) => { const b = opt('swatch', 'c' + c, `Color ${i + 1}`, c === color, () => color = c); b.style.setProperty('--s', c); return b; })));
+async function sendPhoto(id, look) {
+  if (!look.avatar.startsWith('photo') || !look.photo) return look.avatar;
+  return (await api(`people/${id}/photo`, 'PUT', { jpeg: look.photo() })).avatar;
+}
+/* Your own photo, a symbol, initials, or a drawn face. Writes the choice into look. */
+function lookPicker(p, look) {
+  let [k, tone = '2'] = look.avatar.split('-');
+  let tab = k === 'photo' ? 'Photo' : k === 'sym' ? 'Symbol' : k === 'initials' ? 'Initials' : 'Character';
+  if (!PEOPLE_KEYS.includes(k)) tone = '2';
+  const box = h('.looks'), name = () => box.closest('dialog')?.querySelector('[name=name]')?.value || p.name || '?';
+  const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: run(async () => { const f = file.files[0]; file.value = ''; if (f) { crop = await cropper(f); look.photo = crop.jpeg; look.avatar = 'photo-new'; paint(); } }) });
+  let crop = null;
+  const opt = (cls, id, label, on, set, ...kids) => { const b = h('button.' + cls, { type: 'button', 'aria-label': label, title: label, onclick: () => { set(); paint(); } }, ...kids); b.setAttribute('aria-pressed', on); b.dataset.key = id; return b; };
+  const grid = (items) => h('.faces', {}, items);
+  const bodies = {
+    Photo: () => [crop ? crop.el : look.avatar.startsWith('photo') && p.id ? h('.dot.huge', {}, portrait({ ...p, avatar: look.avatar })) : h('.dot.huge.none', {}, icon('camera')),
+      h('button', { type: 'button', onclick: () => file.click() }, icon('camera'), crop || look.avatar.startsWith('photo') ? 'Choose another photo' : 'Choose a photo')],
+    Symbol: () => [grid(Object.entries(SYMBOLS).map(([x, [label]]) => opt('faceopt', x, label, look.avatar === 'sym-' + x, () => look.avatar = 'sym-' + x, h('.dot', {}, portrait({ avatar: 'sym-' + x })))))],
+    Initials: () => { look.avatar = 'initials'; return [h('.dot.huge', {}, portrait({ avatar: 'initials', name: name() }))]; },
+    Character: () => { const key = look.avatar.split('-')[0]; return [grid([...PEOPLE_KEYS, ...PET_KEYS].map(x => { const full = PET_KEYS.includes(x) ? x : `${x}-${tone}`; return opt('faceopt', x, AVATAR_NAMES[x], key === x, () => look.avatar = full, h('.dot', {}, portrait({ avatar: full }))); })),
+      PEOPLE_KEYS.includes(key) && h('.swatches', { role: 'group', 'aria-label': 'Skin tone' }, TONE_KEYS.map(t => { const b = opt('swatch', 't' + t, `Skin tone ${t}`, t === tone, () => { tone = t; look.avatar = `${key}-${t}`; }); b.style.setProperty('--s', TONE_COLOR(t)); return b; }))]; },
+  };
+  const paint = () => {
+    const had = box.contains(document.activeElement) && document.activeElement.dataset.key;
+    box.style.setProperty('--c', look.color);
+    const colors = [...new Set([...COLORS, look.color])];
+    box.replaceChildren(file, h('.tabs', { role: 'group', 'aria-label': 'Kind of icon' }, Object.keys(bodies).map(t => opt('tab', 'tab' + t, t, t === tab, () => tab = t, t))),
+      ...bodies[tab]().filter(Boolean), h('.swatches', { role: 'group', 'aria-label': 'Color' }, colors.map((c, i) => { const b = opt('swatch', 'c' + c, `Color ${i + 1}`, c === look.color, () => look.color = c); b.style.setProperty('--s', c); return b; })));
     if (had) box.querySelector(`[data-key="${had}"]`)?.focus();
   };
-  pick(); return box;
+  paint(); return box;
+}
+/* Drag to position, slide to zoom. The picture is redrawn small, which leaves out its hidden location data. */
+async function cropper(f) {
+  let img; try { img = await createImageBitmap(f); } catch { throw new Error("That file can't be opened as a picture. Try a JPEG or PNG."); }
+  const N = 320, cv = h('canvas', { width: N, height: N }), g = cv.getContext('2d'), base = N / Math.min(img.width, img.height);
+  let z = 1, x = 0, y = 0, from = null;
+  const paint = () => {
+    const w = img.width * base * z, t = img.height * base * z, mx = (w - N) / 2, my = (t - N) / 2;
+    x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
+    g.fillStyle = '#fff'; g.fillRect(0, 0, N, N); g.drawImage(img, (N - w) / 2 + x, (N - t) / 2 + y, w, t);
+  };
+  cv.addEventListener('pointerdown', e => { from = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', e => { if (from) { const k = N / cv.clientWidth; x += (e.clientX - from[0]) * k; y += (e.clientY - from[1]) * k; from = [e.clientX, e.clientY]; paint(); } });
+  cv.addEventListener('pointerup', () => from = null); cv.addEventListener('pointercancel', () => from = null);
+  paint();
+  return { jpeg: () => cv.toDataURL('image/jpeg', .88).split(',')[1], el: h('.cropper', {}, h('.dot.huge', {}, cv), h('label', {}, 'Zoom', h('input', { type: 'range', min: 1, max: 4, step: .01, value: 1, oninput: e => { z = +e.target.value; paint(); } })), h('small.soft', {}, 'Drag the photo to position it.')) };
 }
 
 /* ---- one person ---- */
@@ -300,7 +369,7 @@ function drawHead() {
       !p.paired && canConnect(p) && key(h('button.ping', { onclick: run(() => connectPhone(p)) }, icon('phone'), 'Connect phone'), 'connect'),
       p.fix && key(h('a.btn.go', { href: `https://www.google.com/maps/dir/?api=1&destination=${p.fix.lat},${p.fix.lon}`, target: '_blank', rel: 'noopener noreferrer' }, icon('go'), 'Directions'), 'dir'),
       p.fix && p.spot?.kind === 'stop' && key(h('button', { onclick: () => startDraft({ name: '', lat: p.fix.lat, lon: p.fix.lon, radius: 100 }) }, icon('save'), 'Save as a place'), 'save')),
-    h('dl.facts', { style: { '--c': p.color } }, h('.lead', {}, h('dt', {}, stay ? `Since ${now() - p.spot.since < 72e6 ? clock(p.spot.since) : dayClock(p.spot.since)}` : 'Right now'), h('dd', {}, place, stay && h('small', {}, span(now() - p.spot.since)))),
+    h('dl.facts', { style: { '--c': p.color } }, h('.lead', {}, h('dt', {}, stay ? `Since ${now() - p.spot.since < 72e6 ? clock(p.spot.since) : dayClock(p.spot.since)}` : 'Right now'), h('dd', {}, place, stay && h('small', {}, span((p.local ? now() : ref()) - p.spot.since)))),
       p.fix && !stay && p.fix.speed != null && h('', {}, h('dt', {}, 'Speed'), h('dd', {}, speed(isStale(p) ? 0 : p.fix.speed))),
       p.fix && h('', {}, h('dt', {}, 'Accurate to'), h('dd', {}, far(p.fix.acc ?? 0))),
       p.battery != null && h('', {}, h('dt', {}, 'Battery'), h('dd', {}, battery(p)))));
@@ -318,7 +387,7 @@ async function loadHistory() {
     S.hist = { ...d, start, end };
     drawTrail(); drawLog(); drawRibbon();
   } catch (e) { toast(e.message); }
-  if (!win && S.sel === id) histTimer = setTimeout(loadHistory, 60000);
+  if (!win && S.sel === id && S.live) histTimer = setTimeout(loadHistory, 60000);
 }
 function follow(p) {
   if (!S.hist || win || !p.fix) return;
@@ -333,7 +402,7 @@ function drawTrail() {
   for (const s of S.hist.segments) if (s.kind === 'stay') L.circleMarker([s.lat, s.lon], { radius: 8, color: '#fff', weight: 3, fillColor: c, fillOpacity: 1 })
     .bindTooltip(h('span', {}, `${s.name || 'Stop'}, ${span(segEnd(s) - s.start)}`)).on('click', () => scrubTo(s.start)).addTo(trail);
 }
-const segEnd = s => s.ongoing ? now() : s.end;
+const segEnd = s => s.ongoing && !S.hist?.saved ? now() : s.end;
 const segTitle = s => s.kind === 'stay' ? s.name || 'Unnamed stop' : s.kind === 'trip' ? 'On the move' : 'No location received';
 function segDetail(s) {
   const t = span(segEnd(s) - s.start);
@@ -348,7 +417,8 @@ function drawLog() {
   box.replaceChildren(h('.day', {}, h('h2', {}, day), segs.length > 0 && h('span.soft', {}, `${stops} ${stops === 1 ? 'stop' : 'stops'}, ${far(miles)}`)), segs.length ? h('ol.log', { style: { '--c': p.color } }, segs.map(s => {
     const li = h('li.' + s.kind, {}, h('button', { onclick: () => scrubTo(Math.max(s.start, S.hist.start)) }, h('time', {}, clock(s.start)), h('i', {}, s.kind === 'stay' && s.name && placeIcon(S.places.find(x => x.id === s.place_id)?.icon)), h('span', {}, h('strong', {}, segTitle(s)), h('span.soft', {}, segDetail(s)))));
     li.seg = s; return li;
-  })) : h('p.soft', {}, `No locations from ${p.name} in this period.`));
+  })) : h('p.soft', {}, `No locations from ${p.name} in this period.`),
+    ...(S.hist.saved ? [h('p.soft', {}, `Saved on this phone ${dayClock(S.hist.saved)}.`)] : []));
   markLog();
 }
 function markLog() { document.querySelectorAll('.log li').forEach(li => li.classList.toggle('now', S.scrub != null && li.seg === segAt(S.scrub))); }
@@ -429,15 +499,37 @@ function startDraft(p) {
     const b = h('button', { type: 'button', title: name, 'aria-label': name, onclick: () => { draft.icon = k; showIcons(); $(`.placeicons [title="${name}"]`).focus(); } }, placeIcon(k)); b.setAttribute('aria-pressed', draft.icon === k); return b;
   }));
   showIcons();
-  $('.scroll').replaceChildren(h('h1', {}, p.id ? `Edit ${p.name}` : 'Add a place'), h('p.soft', {}, 'Tap the map to move the circle.'),
+  const nameBox = h('input', { name: 'name', required: true, maxLength: 40, value: p.name, autocomplete: 'off', placeholder: 'Home, School, Work' }); let sizeBox, named = p.name;
+  /* Runs only when asked: the public search service does not allow searching on every keystroke. */
+  function finder() {
+    if (S.config.place_search === false) return '';
+    const list = h('.found', { 'aria-live': 'polite' });
+    const use = r => {
+      draft.at = L.latLng(r.lat, r.lon); draft.radius = r.radius; sizeBox.value = r.radius; size.textContent = far(r.radius);
+      if (!nameBox.value || nameBox.value === named) nameBox.value = named = r.name;
+      if (r.icon) { draft.icon = r.icon; showIcons(); }
+      list.replaceChildren(h('p.picked', {}, icon('check'), h('span', {}, r.detail))); look(draft.at, 17); drawDraft();
+    };
+    return h('form.finder', { onsubmit: async e => {
+      e.preventDefault(); const q = e.target.q.value.trim(); if (!q) return;
+      const xy = q.match(/^(-?\d{1,2}\.\d+)[,\s]+(-?\d{1,3}\.\d+)$/); // coordinates pasted from another map
+      if (xy && Math.abs(xy[1]) <= 85 && Math.abs(xy[2]) <= 180) return use({ lat: +xy[1], lon: +xy[2], radius: draft.radius, name: '', detail: q });
+      list.replaceChildren(h('p.soft', {}, 'Searching…'));
+      try {
+        const c = visibleCenter(), near = map.getZoom() > 7 ? `&lat=${c.lat.toFixed(1)}&lon=${c.lng.toFixed(1)}` : '', found = await api(`search?q=${encodeURIComponent(q)}${near}`);
+        list.replaceChildren(...found.length ? found.map(r => h('button', { type: 'button', onclick: () => use(r) }, placeIcon(r.icon || 'star'), h('span', {}, h('strong', {}, r.name), h('span.fresh', {}, r.detail)))) : [h('p.soft', {}, 'Nothing found. Try the street address with the town.')]);
+      } catch (x) { list.replaceChildren(h('p.err', {}, x.message)); }
+    } }, h('label', {}, 'Find an address or place', h('.searchbox', {}, h('input', { name: 'q', type: 'search', autocomplete: 'off', enterKeyHint: 'search', maxLength: 200, placeholder: '12 Elm St, Springfield' }), h('button.primary', { type: 'submit', 'aria-label': 'Search' }, icon('search')))), list);
+  }
+  $('.scroll').replaceChildren(h('h1', {}, p.id ? `Edit ${p.name}` : 'Add a place'), finder(), h('p.soft', {}, S.config.place_search === false ? 'Tap the map to move the circle.' : 'Or tap the map to move the circle.'),
     h('form.sheetform', { onsubmit: async e => {
       e.preventDefault();
       try {
         await api('places' + (p.id ? '/' + p.id : ''), p.id ? 'PUT' : 'POST', { name: e.target.name.value, lat: draft.at.lat, lon: L.Util.wrapNum(draft.at.lng, [-180, 180], true), radius: draft.radius, icon: draft.icon || null });
         done(); toast('Place saved');
       } catch (x) { err.textContent = x.message; }
-    } }, h('label', {}, 'Name', h('input', { name: 'name', required: true, maxLength: 40, value: p.name, autocomplete: 'off', placeholder: 'Home, School, Work' })),
-      icons, h('label', {}, h('.day', {}, 'Size', size), h('input', { type: 'range', min: 30, max: Math.max(1000, p.radius), step: 10, value: p.radius, oninput: e => { draft.radius = +e.target.value; size.textContent = far(draft.radius); drawDraft(); } })), err,
+    } }, h('label', {}, 'Name', nameBox),
+      icons, h('label', {}, h('.day', {}, 'Size', size), sizeBox = h('input', { type: 'range', min: 30, max: Math.max(1000, p.radius), step: 10, value: p.radius, oninput: e => { draft.radius = +e.target.value; size.textContent = far(draft.radius); drawDraft(); } })), err,
       h('.row', {}, h('button.primary', { type: 'submit' }, 'Save place'), h('button', { type: 'button', onclick: done }, 'Cancel'),
         p.id && h('button.danger', { type: 'button', onclick: async () => { if (await ask(`Delete ${p.name}?`, 'Past visits will show as unnamed stops.', 'Delete place')) run(async () => { await api('places/' + p.id, 'DELETE'); done(); })(); } }, 'Delete'))));
 }
@@ -471,13 +563,13 @@ async function connectPhone(p) {
     h('.row', {}, h('button.primary', { onclick: () => dlg.close() }, 'Done'))));
 }
 function personForm(u) {
-  const err = h('p.err'); let key = u?.avatar || PET_KEYS[S.people.length % PET_KEYS.length], color = u?.color || COLORS[S.people.length % COLORS.length];
+  const err = h('p.err'), look = { avatar: u?.avatar || PET_KEYS[S.people.length % PET_KEYS.length], color: u?.color || COLORS[S.people.length % COLORS.length] };
   open(h('.pair', {}, h('h1', {}, u ? `Edit ${u.name}` : 'Add a person'), h('form', { onsubmit: async e => {
     e.preventDefault(); const f = e.target, b = { name: f.name.value, username: f.username.value || null, password: f.password.value || null, admin: f.admin.checked };
-    b.avatar = key; b.color = color;
-    try { const r = await api('people' + (u ? '/' + u.id : ''), u ? 'PUT' : 'POST', b); dlg.close(); drawPanel(); if (!u) await connectPhone({ id: r.id, name: b.name }); } catch (x) { err.textContent = x.message; }
+    b.color = look.color; const fresh = look.avatar.startsWith('photo') && look.photo; if (!fresh) b.avatar = look.avatar;
+    try { const r = await api('people' + (u ? '/' + u.id : ''), u ? 'PUT' : 'POST', b); if (fresh) await sendPhoto(u ? u.id : r.id, look); dlg.close(); drawPanel(); if (!u) await connectPhone({ id: r.id, name: b.name }); } catch (x) { err.textContent = x.message; }
   } }, h('label', {}, 'Name', h('input', { name: 'name', required: true, maxLength: 40, value: u?.name || '', autocomplete: 'off' })),
-    lookPicker(key, color, (k, c) => { key = k; color = c; }),
+    lookPicker(u || {}, look),
     h('p.soft', {}, 'The phone app needs no password. Fill these in only if this person should also sign in from a browser.'),
     h('label', {}, 'Username', h('input', { name: 'username', value: u?.username || '', autocomplete: 'off', minLength: 2 })),
     h('label', {}, 'Password', h('input', { name: 'password', type: 'password', minLength: 10, autocomplete: 'new-password' }), h('small', {}, u?.can_sign_in ? 'Leave empty to keep the current one.' : 'At least 10 characters.')),
@@ -500,7 +592,8 @@ const FIELDS = [
 ];
 async function settingsView(box) {
   if (S.me.kind === 'app') return box.replaceChildren(h('p', {}, 'Open this server in a browser to change settings.'));
-  const adm = S.me.admin, [users, has] = adm ? await Promise.all([api('people'), api('ha/connections')]) : [[], []];
+  const adm = S.me.admin, [users, has, srv] = adm ? await Promise.all([api('people'), api('ha/connections'), api('server')]) : [[], []];
+  const mb = n => n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`;
   if (S.view !== 'settings') return;
   const c = S.config, me = who(S.me.id), cErr = h('p.err'), pErr = h('p.err');
   const field = (label, help, control, unit) => h('label.field', {}, h('span', {}, label, help && h('small', {}, help)), h('span.ctl', {}, control, unit && h('em', {}, unit)));
@@ -520,6 +613,12 @@ async function settingsView(box) {
     adm && h('section.group', {}, h('.title', {}, h('h1', {}, 'Home Assistant'),
       h('button', { onclick: run(async () => { const k = await api('ha/pair-code', 'POST', { origin: location.origin }); open(h('.pair', {}, h('h1', {}, 'Connect Home Assistant'), h('p', {}, 'In Home Assistant, open Settings, Devices & services, Add integration, choose Pring, and enter:'), codes(k), h('p.soft', {}, `The code works once, for ${k.minutes} minutes.`), h('.row', {}, h('button.primary', { onclick: () => { dlg.close(); drawPanel(); } }, 'Done')))); }) }, icon('plus'), 'Connect')),
       has.length ? h('.people', {}, has.map(x => h('.person', {}, h('.dot.place', {}, placeIcon('home')), h('span.who', {}, h('strong', {}, x.label), h('span.fresh', {}, `Last used ${ago(x.last_used)}`)), h('button.danger', { onclick: run(async () => { if (await ask(`Disconnect ${x.label}?`, 'It stops getting locations and calls for help until you connect it again.', 'Disconnect')) { await api('ha/connections/' + x.id, 'DELETE'); drawPanel(); } }) }, 'Disconnect')))) : h('p.soft', {}, 'Not connected.')),
+    adm && h('section.group', {}, h('h1', {}, 'Server'), h('dl.codes.status', {},
+      h('dt', {}, 'Version'), h('dd', {}, srv.version),
+      h('dt', {}, 'Address for phones'), h('dd', {}, srv.public_url || `${location.origin} (set PRING_PUBLIC_URL to use one everywhere)`),
+      h('dt', {}, 'Android app'), h('dd', {}, srv.apk_built ? h('a', { href: '/download/pring.apk' }, 'Download') : 'Not built yet. Run: docker compose run --rm --build apk', srv.apk_built && `, built ${dayClock(srv.apk_built)}`),
+      h('dt', {}, 'Stored positions'), h('dd', {}, srv.positions.toLocaleString(), srv.oldest && ` since ${new Date(srv.oldest).toLocaleDateString()}`),
+      h('dt', {}, 'Disk space'), h('dd', {}, `${mb(srv.database_bytes)} of history, ${mb(srv.map_bytes)} of maps`))),
     h('section.group', {}, h('.title', {}, h('h1', {}, 'My sign-in'), h('button', { onclick: run(async () => { await api('logout', 'POST'); location.reload(); }) }, icon('exit'), 'Sign out')),
       h('form.fields', { onsubmit: async e => { e.preventDefault(); const f = e.target; try { await api('me/password', 'POST', { current: f.current.value, new: f.new.value }); f.reset(); pErr.textContent = ''; toast('Password changed. Other browsers were signed out.'); } catch (x) { pErr.textContent = x.message; } } },
         h('input', { type: 'text', autocomplete: 'username', value: S.me.username || '', hidden: true }),
@@ -527,9 +626,25 @@ async function settingsView(box) {
 }
 
 /* ---- calls for help ---- */
+/* One confirmation that a stray tap can't give: the button has to be held for two seconds. */
+function holdToConfirm(title, text, label) {
+  return new Promise(ok => {
+    let timer, held = false;
+    const finish = v => { clearTimeout(timer); dlg.close(); ok(v); };
+    const down = () => { if (held) return; held = true; btn.classList.add('holding'); timer = setTimeout(() => finish(true), 2000); };
+    const up = () => { held = false; clearTimeout(timer); btn.classList.remove('holding'); };
+    const isKey = e => e.key === ' ' || e.key === 'Enter';
+    let used = false;
+    const btn = h('button.hold', { type: 'button', onpointerdown: e => { used = true; if (e.button === 0) down(); }, onpointerup: up, onpointerleave: up, onpointercancel: up, onblur: up, oncontextmenu: e => e.preventDefault(),
+      onkeydown: e => { if (isKey(e)) { e.preventDefault(); used = true; down(); } }, onkeyup: e => { if (isKey(e)) { e.preventDefault(); up(); } },
+      onclick: () => { if (!used) finish(true); used = false; } }, h('span', {}, label)); // a click with no press comes from a screen reader, which can't hold
+    dlg.oncancel = () => { clearTimeout(timer); ok(false); };
+    open(h('.pair', {}, h('h1', {}, title), h('p', {}, text), btn, h('button', { onclick: () => finish(false), autofocus: true }, 'Cancel')));
+  });
+}
 async function callForHelp() {
   if (S.sos.some(s => s.user_id === S.me.id)) return;
-  if (!await ask('Call for help?', "This sounds an alarm on everyone's phone and shows them where your phone is. It does not contact emergency services.", 'Call for help')) return;
+  if (!await holdToConfirm('Call for help?', "This sounds an alarm on everyone's phone and shows them where your phone is. It does not contact emergency services.", 'Hold to call for help')) return;
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
   for (let n = 0; ; n++) {
     try { await api('sos', 'POST', { id }); return; }
@@ -544,7 +659,7 @@ function drawAlerts() {
         !mine && !s.people.some(x => x.user_id === S.me.id && x.responding) && h('button', { onclick: run(() => api(`sos/${s.id}/reply`, 'POST', { state: 'responding' })) }, "I'm responding"),
         (mine || S.me.admin) && h('button.ghosted', { onclick: run(async () => { if (await ask('End this call for help?', 'Every phone stops alerting.', 'End it')) await api(`sos/${s.id}/end`, 'POST'); }) }, 'End')));
   });
-  if (!S.live && S.people.length) kids.unshift(h('.offline', {}, icon('alert'), 'Not connected to the server. Trying again. Positions may be out of date.'));
+  if (!S.live && S.people.length) kids.unshift(h('.offline', {}, icon('alert'), native ? `Offline. Showing what this phone saved${S.asOf ? ` ${now() - S.asOf < 72e6 ? `at ${clock(S.asOf)}` : dayClock(S.asOf)}` : ''}.` : 'Not connected to the server. Trying again. Positions may be out of date.'));
   $('#alerts').replaceChildren(...kids);
   if ($('.sosbtn')) $('.sosbtn').hidden = S.sos.some(s => s.user_id === S.me.id);
   document.title = S.sos.length ? `HELP: ${S.sos.map(s => s.name).join(', ')}` : S.config.app_name || 'Pring';
@@ -557,7 +672,7 @@ function gate(title, ...kids) {
 }
 function authForm(fields, button, path) {
   const err = h('p.err');
-  return h('form', { onsubmit: async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { await api(path, 'POST', b); location.replace('/'); } catch (x) { err.textContent = x.message; } } },
+  return h('form', { onsubmit: async e => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); try { await api(path, 'POST', b); location.pathname === '/manage' ? location.reload() : location.replace('/'); } catch (x) { err.textContent = x.message; } } },
     fields.map(([name, label, help, extra]) => h('label', {}, label, h('input', { name, required: true, ...extra }), help && h('small', {}, help))), err, h('button.primary', { type: 'submit' }, button));
 }
 function pairPage(info) {
@@ -572,14 +687,18 @@ function pairPage(info) {
 }
 
 async function start() {
+  if (native) { S.me = await api('me'); return startMap(); }
   const info = await api('info');
   if (location.pathname === '/pair') return pairPage(info);
   if (info.needs_setup) return gate(`Set up ${info.name}`, h('p', {}, "Enter the setup code from the server's log. You become the first admin."), authForm([
     ['code', 'Setup code', 'Run: docker compose logs pring', { autocomplete: 'off', autocapitalize: 'characters' }], ['name', 'Your name', null, { autocomplete: 'given-name', maxLength: 40 }],
     ['username', 'Username', null, { autocomplete: 'username', minLength: 2 }], ['password', 'Password', 'At least 10 characters.', { type: 'password', autocomplete: 'new-password', minLength: 10 }]], 'Finish setup', 'setup'));
   try { S.me = await api('me'); } catch { return gate(info.name, authForm([['username', 'Username', null, { autocomplete: 'username' }], ['password', 'Password', null, { type: 'password', autocomplete: 'current-password' }]], 'Sign in', 'login')); }
+  return startMap();
+}
+async function startMap() {
   const st = await api('state');
-  S.config = st.config;
+  S.config = st.config; S.skew = st.saved ? 0 : st.now - Date.now();
   const nav = (v, t, i) => { const b = h('button', { onclick: () => go(v) }, icon(i), h('span', {}, t)); b.dataset.v = v; return b; };
   const inApp = S.me.kind === 'app';
   const top = h('.top', {}, h('button.handle', { 'aria-label': 'Resize the panel' }), h('.brand', {}, h('img', { src: '/static/icon.svg', alt: '' }), h('span', {}, S.config.app_name)),
@@ -587,9 +706,10 @@ async function start() {
   const panel = h('aside.panel', {}, top, h('.scroll'));
   document.body.classList.toggle('in-app', inApp);
   app.replaceChildren(h('.shell.v-people', {}, h('main', { id: 'map' }), h('.tools', {}, h('button', { onclick: fitAll, 'aria-label': 'Show everyone', title: 'Show everyone' }, icon('fit')),
-    h('.zoom', {}, h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Zoom in' }, icon('plus')), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Zoom out' }, h('span.minus')))), panel, !inApp && h('button.sosbtn', { onclick: run(callForHelp) }, icon('help'), 'Call for help')));
+    h('.zoom', {}, h('button', { onclick: () => map.zoomIn(), 'aria-label': 'Zoom in' }, icon('plus')), h('button', { onclick: () => map.zoomOut(), 'aria-label': 'Zoom out' }, h('span.minus'))), !inApp && h('button.sosbtn', { onclick: run(callForHelp), 'aria-label': 'Call for help', title: 'Call for help' }, 'SOS')), panel));
   makeSheet(top, panel); snap(1);
-  makeMap($('#map')); receive(st); drawPanel(); connect();
+  makeMap($('#map')); receive({ type: 'state', ...st }); drawPanel(); connect();
+  if (location.pathname === '/manage' && S.me.kind === 'web') go('settings');
   setInterval(() => { if (S.view === 'people') drawPanel(); if (S.view === 'person') { drawHead(); if (S.scrub == null) describe(); } drawPins(); }, 10000);
 }
 start().catch(e => gate('Something went wrong', h('p', {}, e.message), h('button', { onclick: () => location.reload() }, 'Try again')));

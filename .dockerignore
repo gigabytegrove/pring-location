@@ -1,0 +1,9 @@
+# For the app builder, which needs android/ and the interface in server/static
+*
+!android
+!server/static
+android/.gradle
+android/.kotlin
+android/**/build
+android/local.properties
+android/.idea

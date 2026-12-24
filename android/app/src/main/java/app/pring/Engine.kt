@@ -29,6 +29,9 @@ object Engine {
     lateinit var store: Store private set
     lateinit var queue: Queue private set
     lateinit var handler: Handler private set
+    lateinit var mirror: Mirror private set
+    lateinit var tiles: Tiles private set
+    lateinit var bridge: Bridge private set
     private val main = Handler(Looper.getMainLooper())
     private val watchers = CopyOnWriteArraySet<() -> Unit>()
 
@@ -46,6 +49,7 @@ object Engine {
     fun init(c: Context) {
         ctx = c.applicationContext
         store = Store(ctx); queue = Queue(ctx)
+        mirror = Mirror(ctx); tiles = Tiles(ctx); bridge = Bridge(store, mirror, queue)
         handler = Handler(HandlerThread("pring").apply { start() }.looper)
     }
 
@@ -110,7 +114,19 @@ object Engine {
     }
 
     /** Called every interval, so the server hears from us even when GPS has nothing new. */
+    private var refreshed = -REFRESH; private var days = -HOUR
+    private const val REFRESH = 5 * 60_000L; private const val HOUR = 60 * 60_000L
+    private fun keepCopy() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastError != null || now - refreshed < REFRESH) return
+        refreshed = now
+        val all = now - days >= HOUR; if (all) days = now
+        // On its own thread: a slow download must never hold up a call for help.
+        kotlin.concurrent.thread(name = "pring-copy") { try { bridge.refresh(ctx, all); if (all) tiles.trim() } catch (e: Exception) { Log.w(TAG, "Offline copy not refreshed", e) } }
+    }
+
     fun heartbeat(interval: Long) = handler.post {
+        if (store.paired) keepCopy()
         pushSos()
         if (SystemClock.elapsedRealtime() - lastUpload > interval * 3 / 2) upload()
     }
@@ -249,7 +265,7 @@ object Engine {
     // ------------------------------------------------------------ connecting and disconnecting
 
     fun paired(server: String, reply: JSONObject) {
-        queue.clear(); store.clear()
+        queue.clear(); store.clear(); mirror.clear()
         store.server = server; store.person = reply.getString("person"); store.personId = reply.getInt("user_id")
         store.config = reply.getJSONObject("config"); store.token = reply.getString("token")
         lastError = null; changed()
@@ -259,7 +275,7 @@ object Engine {
 
     fun forget() {
         Siren.stop(); alerts = emptyList(); mySos = null; announced.clear()
-        store.clear(); queue.clear()
+        store.clear(); queue.clear(); mirror.clear(); tiles.clear(); refreshed = -REFRESH; days = -HOUR
         ctx.stopService(Intent(ctx, TrackerService::class.java))
         changed()
     }

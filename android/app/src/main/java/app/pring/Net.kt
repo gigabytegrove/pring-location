@@ -43,16 +43,25 @@ object Net {
             (o[0] == 100 && o[1] in 64..127) || (o[0] == 169 && o[1] == 254)
     }
 
-    private fun request(server: String, token: String?, path: String) = Request.Builder().url("$server/api/$path")
+    private fun request(server: String, token: String?, path: String) = Request.Builder().url(if (path.startsWith("/")) server + path else "$server/api/$path")
         .apply { token?.let { header("Authorization", "Bearer $it") } }
 
     /** Blocking; never call on the main thread. */
-    fun post(server: String, token: String?, path: String, body: JSONObject = JSONObject()): JSONObject {
-        val req = request(server, token, path).post(body.toString().toRequestBody("application/json".toMediaType())).build()
+    fun post(server: String, token: String?, path: String, body: JSONObject = JSONObject()) = send(server, token, "POST", path, body)
+
+    /** Blocking read of anything the server serves. */
+    fun get(server: String, token: String?, path: String): ByteArray = http.newCall(request(server, token, path).build()).execute().use { r ->
+        if (!r.isSuccessful) throw HttpError(r.code, detail(r.body?.string()) ?: "The server answered with an error (${r.code})")
+        r.body!!.bytes()
+    }
+    private fun detail(text: String?) = try { JSONObject(text.orEmpty()).optString("detail").takeIf { it.isNotEmpty() && !it.startsWith("[") } } catch (_: JSONException) { null }
+
+    fun send(server: String, token: String?, method: String, path: String, body: JSONObject?): JSONObject {
+        val req = request(server, token, path).method(method, (body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType())).build()
         http.newCall(req).execute().use { r ->
             val text = r.body?.string().orEmpty()
             val json = try { JSONObject(text) } catch (_: JSONException) { null }
-            if (!r.isSuccessful) throw HttpError(r.code, json?.optString("detail")?.takeIf { it.isNotEmpty() && !it.startsWith("[") } ?: "The server answered with an error (${r.code})")
+            if (!r.isSuccessful) throw HttpError(r.code, detail(text) ?: "The server answered with an error (${r.code})")
             return json ?: throw IOException("That address isn't a Pring server")
         }
     }
@@ -62,5 +71,5 @@ object Net {
     fun pair(server: String, code: String) = post(server, null, "pair", JSONObject()
         .put("code", code).put("kind", "device").put("label", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)).put("app_version", BuildConfig.VERSION_NAME))
 
-    fun socket(server: String, token: String, l: WebSocketListener): WebSocket = http.newWebSocket(request(server, token, "ws").build(), l)
+    fun socket(server: String, token: String, l: WebSocketListener, view: Boolean = false): WebSocket = http.newWebSocket(request(server, token, if (view) "ws?view=1" else "ws").build(), l)
 }

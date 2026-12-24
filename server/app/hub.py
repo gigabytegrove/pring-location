@@ -8,6 +8,7 @@ class Client:
     user_id: int | None
     kind: str
     token: str
+    view: bool = False  # the map inside the phone app: gets positions, unlike the phone's own command socket
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=500))
 
 

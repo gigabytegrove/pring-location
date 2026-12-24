@@ -17,10 +17,12 @@ android {
         applicationId = "app.pring"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         resValue("string", "app_name", providers.gradleProperty("pring.appName").get())
     }
+    // The interface is the same one the server shows in a browser, packed into the app.
+    sourceSets["main"].assets.srcDir("../../server/static")
     signingConfigs {
         if (signing.containsKey("password")) create("release") {
             storeFile = file(signing.getProperty("dir") + "/pring.jks")
@@ -41,6 +43,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")

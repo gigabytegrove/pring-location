@@ -4,20 +4,24 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.WindowManager
-import android.webkit.CookieManager
-import android.webkit.WebResourceError
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.appcompat.app.AppCompatActivity
@@ -26,10 +30,20 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import app.pring.databinding.*
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
 abstract class Screen : AppCompatActivity() {
@@ -48,10 +62,14 @@ abstract class Screen : AppCompatActivity() {
     protected fun view(uri: Uri) = try { startActivity(Intent(Intent.ACTION_VIEW, uri)); true } catch (_: ActivityNotFoundException) { false }
 }
 
-/** The map, with one always-visible button to call for help. */
+/** The map. The interface is part of the app; only the data comes from the server, and the phone keeps a copy of that. */
 class MainActivity : Screen() {
     private lateinit var b: ActivityMainBinding
-    private var loaded = false
+    private val io = Executors.newFixedThreadPool(4)
+    private val main = Handler(Looper.getMainLooper())
+    private var page: JavaScriptReplyProxy? = null
+    private var picking: ValueCallback<Array<Uri>>? = null
+    private val pick = registerForActivityResult(PickVisualMedia()) { u -> picking?.onReceiveValue(if (u == null) null else arrayOf(u)); picking = null }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -59,10 +77,9 @@ class MainActivity : Screen() {
         b = ActivityMainBinding.inflate(layoutInflater); show(b.root)
         b.help.setOnClickListener { help() }
         b.status.setOnClickListener { startActivity(Intent(this, PhoneActivity::class.java)) }
-        b.retry.setOnClickListener { load() }
-        setUpWeb(); load()
+        setUpWeb()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (b.web.canGoBack()) b.web.goBack() else moveTaskToBack(true) }
+            override fun handleOnBackPressed() { moveTaskToBack(true) }
         })
         handle(intent)
     }
@@ -76,10 +93,16 @@ class MainActivity : Screen() {
 
     override fun onStart() {
         super.onStart()
-        if (!Engine.store.paired) return
+        if (!Engine.store.paired || !::b.isInitialized) return
         TrackerService.start(this, visible = true)
-        if (::b.isInitialized && !loaded) load()
+        if (page != null) watch()
     }
+    override fun onStop() {
+        super.onStop()
+        main.removeCallbacksAndMessages(RETRY); socket?.cancel(); socket = null; Engine.bridge.online = false
+        if (::b.isInitialized) io.execute { Engine.mirror.flush() }
+    }
+    override fun onDestroy() { io.shutdown(); if (::b.isInitialized) b.web.destroy(); super.onDestroy() }
 
     override fun draw() {
         if (!::b.isInitialized) return
@@ -87,54 +110,111 @@ class MainActivity : Screen() {
         val blocked = !Access.all(this)
         b.status.text = if (blocked) getString(R.string.finish_setup) else TrackerService.statusText(this)
         b.status.setTextColor(getColor(if (blocked || Engine.lastError != null) R.color.sos_text else R.color.ink))
-        b.help.setText(if (Engine.store.sosId != null) R.string.help_active_short else R.string.call_for_help)
+        val active = Engine.store.sosId != null
+        b.help.setText(if (active) R.string.help_active_short else R.string.sos)
+        b.help.contentDescription = getString(if (active) R.string.help_active_short else R.string.call_for_help)
+        if (!Engine.bridge.online) Engine.bridge.me(Engine.lastFix)?.let { tell(JSONObject().put("local", it)) }
     }
 
-    /** One button, one confirmation. */
+    /** One small button, one confirmation, and the confirmation has to be held so it can't happen in a pocket. */
     private fun help() {
         if (Engine.store.sosId != null) { startActivity(Intent(this, SosActivity::class.java)); return }
-        MaterialAlertDialogBuilder(this).setTitle(R.string.help_title).setMessage(R.string.help_message)
-            .setPositiveButton(R.string.call_for_help) { _, _ -> Engine.callForHelp(); startActivity(Intent(this, SosActivity::class.java)) }
-            .setNegativeButton(R.string.cancel, null).show()
+        val v = DialogHelpBinding.inflate(layoutInflater)
+        val d = MaterialAlertDialogBuilder(this).setTitle(R.string.help_title).setMessage(R.string.help_message).setView(v.root).setNegativeButton(R.string.cancel, null).show()
+        v.hold.onHeld = { d.dismiss(); Engine.callForHelp(); startActivity(Intent(this, SosActivity::class.java)) }
     }
 
-    @SuppressLint("SetJavaScriptEnabled") // only this person's own server is ever loaded
+    // ---- the interface
+
+    @SuppressLint("SetJavaScriptEnabled", "RequiresFeature") // runs only the pages packed into this app; the feature is checked first
     private fun setUpWeb() {
-        val home = Engine.store.server!!.toUri()
-        b.web.settings.apply { javaScriptEnabled = true; domStorageEnabled = true; allowFileAccess = false; allowContentAccess = false }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) { b.web.isVisible = false; b.old.isVisible = true; return }
+        b.web.settings.apply { javaScriptEnabled = true; allowFileAccess = false; allowContentAccess = false }
+        b.web.setBackgroundColor(getColor(R.color.ground))
+        WebViewCompat.addWebMessageListener(b.web, "pringNative", setOf(HOME)) { _, m, _, isMain, reply ->
+            if (!isMain) return@addWebMessageListener
+            page = reply
+            val q = JSONObject(m.data ?: return@addWebMessageListener)
+            if (q.optBoolean("watch")) watch()
+            else if (!io.isShutdown) io.execute { val a = Engine.bridge.handle(q); main.post { tell(a) } }
+        }
         b.web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest) = serve(r.url)
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
-                val u = r.url
-                if (u.scheme == home.scheme && u.authority == home.authority) return false
-                if (u.scheme == "https") view(u)
+                if (r.url.toString().startsWith("$HOME/")) return false
+                if (r.url.scheme == "https") view(r.url)
                 return true
             }
-            override fun onPageStarted(v: WebView, url: String?, icon: Bitmap?) { b.web.isVisible = true; b.failed.isVisible = false }
-            override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) { if (r.isForMainFrame) failed(getString(R.string.no_server)) }
         }
+        b.web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+                picking?.onReceiveValue(null); picking = cb
+                pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)); return true
+            }
+        }
+        b.web.loadUrl("$HOME/")
     }
 
-    private fun failed(why: String) { loaded = false; b.web.isVisible = false; b.failed.isVisible = true; b.failedText.text = why }
-
-    private fun load() {
-        loaded = true
-        val server = Engine.store.server ?: return; val token = Engine.store.token
-        thread {
-            try {
-                val cookie = Net.post(server, token, "app-session").getString("cookie")
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    val secure = if (server.startsWith("https")) "; Secure" else ""
-                    CookieManager.getInstance().setCookie(server, "pring=$cookie; Path=/; HttpOnly; SameSite=Strict$secure") { b.web.loadUrl("$server/") }
-                }
-            } catch (e: HttpError) {
-                if (e.code == 401) Engine.handler.post { Engine.upload() }
-                runOnUiThread { if (!isDestroyed) failed(e.message!!) }
-            } catch (_: IOException) { runOnUiThread { if (!isDestroyed) failed(getString(R.string.no_server)) } }
-        }
+    /** Everything the page asks for is answered here; the page itself never touches the network. */
+    private fun serve(u: Uri): WebResourceResponse {
+        val path = u.path.orEmpty()
+        if (u.toString().startsWith("$HOME/")) try {
+            if (path == "/") {
+                val html = assets.open("index.html").use { it.readBytes().decodeToString() }.replace("{{name}}", getString(R.string.app_name))
+                return WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Content-Security-Policy" to
+                    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"), html.byteInputStream())
+            }
+            if (path.startsWith("/static/")) return WebResourceResponse(TYPES[path.substringAfterLast('.')] ?: "application/octet-stream", null, assets.open(path.removePrefix("/static/")))
+            TILE.matchEntire(path)?.destructured?.let { (z, x, y) ->
+                return WebResourceResponse("image/png", null, Later { Engine.bridge.tile(Engine.tiles, z.toInt(), x.toInt(), y.toInt()) ?: ByteArray(0) })
+            }
+            if (PHOTO.matches(path)) return WebResourceResponse("image/jpeg", null, Later { Engine.bridge.photo(path.removePrefix("/api/")) ?: ByteArray(0) })
+        } catch (e: IOException) { android.util.Log.w("Pring", "Missing $path", e) }
+        return WebResourceResponse("text/plain", "utf-8", 404, "Not found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
     }
 
-    companion object { const val ASK_HELP = "app.pring.ASK_HELP" }
+    /** Does its work when first read, so slow squares don't hold each other up. */
+    private class Later(private val get: () -> ByteArray) : InputStream() {
+        private val s by lazy { ByteArrayInputStream(get()) }
+        override fun read() = s.read()
+        override fun read(b: ByteArray, off: Int, len: Int) = s.read(b, off, len)
+        override fun available() = s.available()
+    }
+
+    private fun tell(m: JSONObject) { try { page?.postMessage(m.toString()) } catch (_: IllegalStateException) { page = null } }
+
+    // ---- live positions while the map is open
+
+    private var socket: WebSocket? = null
+    private var backoff = 1000L
+    private fun watch() {
+        val server = Engine.store.server ?: return; val token = Engine.store.token ?: return
+        main.removeCallbacksAndMessages(RETRY); socket?.cancel()
+        socket = Net.socket(server, token, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val m = try { JSONObject(text) } catch (_: JSONException) { return }
+                if (m.optString("type") == "state") Engine.mirror.setState(JSONObject(text)) else Engine.mirror.apply(JSONObject(text))
+                main.post { if (webSocket === socket) { backoff = 1000; Engine.bridge.online = true; tell(JSONObject().put("live", m)) } }
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); lost(webSocket) }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = lost(webSocket)
+        }, view = true)
+    }
+    private fun lost(ws: WebSocket) { main.post {
+        if (ws !== socket) return@post
+        socket = null; Engine.bridge.online = false
+        tell(JSONObject().put("online", false)); draw()
+        main.postAtTime(::watch, RETRY, android.os.SystemClock.uptimeMillis() + backoff); backoff = minOf(backoff * 2, 10_000)
+    } }
+
+    companion object {
+        const val ASK_HELP = "app.pring.ASK_HELP"
+        private const val HOME = "https://appassets.androidplatform.net" // reserved by Google for pages inside apps; never on the internet
+        private val RETRY = Any()
+        private val TILE = Regex("/tiles/(\\d{1,2})/(\\d{1,7})/(\\d{1,7})\\.png")
+        private val PHOTO = Regex("/api/people/\\d+/photo/\\w+")
+        private val TYPES = mapOf("js" to "text/javascript", "css" to "text/css", "svg" to "image/svg+xml", "png" to "image/png", "woff2" to "font/woff2")
+    }
 }
 
 /** Connects this phone with the code from the server, by link or by hand. */

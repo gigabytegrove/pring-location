@@ -805,6 +805,15 @@ def search_result(x: dict) -> dict:
             "radius": round(min(500, max(80, reach * 1.1)) / 10) * 10, "icon": icon}
 
 
+def need_place(pid: int, who: Who):
+    """Admins may change any place, everyone else only the ones they added."""
+    p = db.one("SELECT owner FROM places WHERE id=?", pid)
+    if not p:
+        raise HTTPException(404, "No such place")
+    if not who.admin and p["owner"] != who.user_id:
+        raise HTTPException(403, "Only an admin or the person who added this place can change it")
+
+
 def places_changed():
     rebuild_presence()
     push_state()
@@ -812,14 +821,15 @@ def places_changed():
 
 @app.post("/api/places")
 def add_place(b: PlaceIn, who: Who = Depends(person)):
-    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon) VALUES(?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
-                 b.icon or guess_icon(b.name)).lastrowid
+    pid = db.run("INSERT INTO places(name,lat,lon,radius,icon,owner) VALUES(?,?,?,?,?,?)", b.name.strip(), b.lat, b.lon, b.radius,
+                 b.icon or guess_icon(b.name), who.user_id).lastrowid
     places_changed()
     return {"id": pid}
 
 
 @app.put("/api/places/{pid}")
 def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
+    need_place(pid, who)
     if not db.run("UPDATE places SET name=?,lat=?,lon=?,radius=?,icon=COALESCE(?,icon) WHERE id=?",
                   b.name.strip(), b.lat, b.lon, b.radius, b.icon, pid).rowcount:
         raise HTTPException(404, "No such place")
@@ -829,6 +839,7 @@ def edit_place(pid: int, b: PlaceIn, who: Who = Depends(person)):
 
 @app.delete("/api/places/{pid}")
 def delete_place(pid: int, who: Who = Depends(person)):
+    need_place(pid, who)
     db.run("DELETE FROM places WHERE id=?", pid)
     places_changed()
     return {"ok": True}

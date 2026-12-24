@@ -62,7 +62,7 @@ Phones that were connected through a home address switch to the public one by th
 
 ## Managing it
 
-Open `http://your-server:8420/manage` for people, phones, tracking, Home Assistant, server status and passwords. It is part of the same container; there is nothing else to install. Only admins who sign in with a password can change settings.
+Open `http://your-server:8420/manage` for people, phones, tracking, Home Assistant, server status and passwords. It is part of the same container; there is nothing else to install. Only admins who sign in with a password can change settings. Anyone can add a place, but only an admin or the person who added it can change or delete it.
 
 ## What works offline
 

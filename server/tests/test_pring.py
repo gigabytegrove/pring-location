@@ -185,7 +185,7 @@ def test_upgrade_from_1_0(tmp_path):
     for _ in range(2):
         d = DB(f)
         assert [(u["color"], u["avatar"]) for u in d.all("SELECT * FROM users")] == [("#1769C7", "bear"), ("#123456", "bunny")]
-        assert d.one("SELECT icon FROM places")["icon"] == "home"
+        assert d.one("SELECT icon,owner FROM places") == {"icon": "home", "owner": 1}
         d.c.close()
 
 
@@ -254,3 +254,21 @@ def test_app_update_offer(c, monkeypatch, tmp_path):
     assert sync()["app"] == info and c.get("/download/pring.apk").content == b"12345"
     apk.write_bytes(b"123456")  # half-way through a new build
     assert sync()["app"] is None
+
+
+def test_members_change_only_their_own_places(c):
+    kid = c.post("/api/people", json={"name": "Sam", "username": "sam", "password": "correct horse 2"}).json()["id"]
+    web = TestClient(main.app, headers=H)
+    web.post("/api/login", json={"username": "sam", "password": "correct horse 2"})
+    phone, mine = connect(c, kid), connect(c, 1)
+    body = {"name": "Home", "lat": 1, "lon": 1, "radius": 100}
+    home = c.post("/api/places", json=body).json()["id"]
+    for who, extra in ((web, {}), (c, {"headers": phone})):
+        assert who.put(f"/api/places/{home}", json=body | {"name": "Hacked"}, **extra).status_code == 403
+        assert who.delete(f"/api/places/{home}", **extra).status_code == 403
+        own = who.post("/api/places", json=body | {"name": "Gym"}, **extra).json()["id"]
+        assert who.put(f"/api/places/{own}", json=body | {"name": "Gym 2"}, **extra).status_code == 200
+        assert c.put(f"/api/places/{own}", json=body | {"name": "Gym 3"}, headers=mine).status_code == 403  # a phone is never admin
+        assert c.delete(f"/api/places/{own}").status_code == 200
+    assert c.put(f"/api/places/{home}", json=body, headers=mine).status_code == 200  # but its owner may edit from it
+    assert [p["name"] for p in c.get("/api/state").json()["places"]] == ["Home"]

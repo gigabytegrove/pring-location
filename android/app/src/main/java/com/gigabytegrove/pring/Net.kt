@@ -12,7 +12,10 @@ import okhttp3.WebSocketListener
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 class HttpError(val code: Int, message: String) : IOException(message)
 
@@ -20,12 +23,12 @@ object Net {
     val VERSION get() = Ui.version
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(40, TimeUnit.SECONDS).pingInterval(30, TimeUnit.SECONDS)
-        // A redirect could carry the token or a location to another host, or down to plain http.
+        .callTimeout(40, TimeUnit.SECONDS)
+        // No pings here: over HTTP/2 they would also go out between two uploads, and wake the radio for nothing. A redirect could carry the token or a location to another host, or down to plain http.
         .followRedirects(false).build()
 
-    /** For the connection that is always open. TrackerService keeps it alive together with the uploads. */
-    private val steady by lazy { http.newBuilder().pingInterval(0, TimeUnit.SECONDS).build() }
+    /** For the open map, which has to notice a lost connection by itself. The one that is always open is kept alive by the reports. */
+    private val screen by lazy { http.newBuilder().pingInterval(30, TimeUnit.SECONDS).build() }
 
     /** Accepts https anywhere, and http only where traffic stays on a private network or VPN. */
     fun cleanServer(input: String): String? {
@@ -81,10 +84,49 @@ object Net {
     } catch (e: HttpError) { c.getString(if (e.code == 401) R.string.other_server else R.string.not_pring, server) }
     catch (_: IOException) { c.getString(R.string.no_server_at, server) } catch (_: JSONException) { c.getString(R.string.not_pring, server) }
 
-    fun cancelUploads() = http.dispatcher.runningCalls().filter { it.request().url.encodedPath.endsWith("/points") }.forEach { it.cancel() }
+    fun cancelUploads() { Live.cancel(); http.dispatcher.runningCalls().filter { it.request().url.encodedPath.endsWith("/points") }.forEach { it.cancel() } }
 
     fun pair(server: String, code: String) = post(server, null, "pair", JSONObject()
         .put("code", code).put("kind", "device").put("label", "${Build.MANUFACTURER} ${Build.MODEL}".take(80)).put("app_version", VERSION).put("package", BuildConfig.APPLICATION_ID))
 
-    fun socket(server: String, token: String, l: WebSocketListener, view: Boolean = false): WebSocket = (if (view) http else steady).newWebSocket(request(server, token, if (view) "ws?view=1" else "ws").build(), l)
+    fun socket(server: String, token: String, l: WebSocketListener, view: Boolean = false): WebSocket = (if (view) screen else http).newWebSocket(request(server, token, if (view) "ws?view=1" else "ws").build(), l)
+}
+
+/**
+ * Sends reports over the connection that is open anyway: one message out and one back, instead of a request with all its headers and
+ * a ping besides. Anything unusual, and long backlogs, go the ordinary way, so nothing depends on this. A report that arrives
+ * twice changes nothing on the server.
+ */
+object Live {
+    private const val LONGEST = 48_000 // the server drops a connection that sends more than 64 KB at once
+    private const val PATIENCE = 10L
+    @Volatile private var ws: WebSocket? = null
+    @Volatile private var waiting: Pair<Int, CompletableFuture<JSONObject>>? = null
+    private var count = 0
+
+    /** The server said it takes reports here. */
+    fun open(s: WebSocket) { ws = s }
+    fun close(s: WebSocket?) { if (s == null || ws === s) { ws = null; cancel() } }
+    fun cancel() { waiting?.second?.completeExceptionally(IOException("Interrupted")) }
+
+    /** Blocking. Null when it has to go the ordinary way. */
+    fun points(body: JSONObject): JSONObject? {
+        val s = ws ?: return null; val n = ++count; val f = CompletableFuture<JSONObject>()
+        val text = JSONObject().put("type", "points").put("n", n).put("body", body).toString()
+        if (text.length > LONGEST) return null
+        waiting = n to f
+        try {
+            if (!s.send(text)) { ws = null; return null }
+            val m = f.get(PATIENCE, TimeUnit.SECONDS); val code = m.optInt("code", 200)
+            if (code != 200) throw HttpError(code, m.optString("detail").ifEmpty { "The server answered with an error ($code)" })
+            return m.getJSONObject("reply")
+        } catch (_: TimeoutException) { ws = null; s.cancel(); return null // dead without saying so: a new connection follows
+        } catch (e: ExecutionException) { if (ws == null) return null; throw IOException(e.cause) } finally { waiting = null }
+    }
+    /** From the connection's own thread, because the one that asked is waiting. True when this was an answer to a report. */
+    fun answer(text: String): Boolean {
+        if (!text.startsWith("{\"type\":\"points\"")) return false
+        try { val m = JSONObject(text); waiting?.takeIf { it.first == m.getInt("n") }?.second?.complete(m) } catch (_: JSONException) { }
+        return true
+    }
 }

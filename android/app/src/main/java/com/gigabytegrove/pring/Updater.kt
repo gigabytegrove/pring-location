@@ -80,6 +80,7 @@ object Updater {
         val app = waiting ?: return; val now = System.currentTimeMillis()
         if (!ready(now) || !busy.compareAndSet(false, true)) return
         Engine.store.apply { updateTried = now; updateTries++; updateEnd = "" }
+        Awake.during(5 * 60_000)
         thread(name = "pring-update") {
             try { update(app) }
             catch (e: Exception) { Log.w(TAG, "Update failed; trying again later", e); ended("failed:${e.message ?: e.javaClass.simpleName}") }

@@ -21,8 +21,11 @@ import com.google.android.gms.location.Priority
 
 /** Google's fused GPS + Wi-Fi + sensors when the phone has it, plain GPS otherwise. */
 interface Locator {
-    fun start(intervalMs: Long)
+    /** precise: with GPS. Otherwise from Wi-Fi and cell towers, which is enough to notice that someone left. */
+    fun start(intervalMs: Long, precise: Boolean = true)
     fun now()
+    /** Asks once, without GPS where that is possible. */
+    fun check()
     fun stop()
 
     companion object {
@@ -36,12 +39,14 @@ private class Fused(c: Context, private val on: (Location) -> Unit) : Locator {
     private val api = LocationServices.getFusedLocationProviderClient(c)
     private val cb = object : LocationCallback() { override fun onLocationResult(r: LocationResult) = r.locations.forEach(on) }
 
-    override fun start(intervalMs: Long) {
-        api.requestLocationUpdates(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs).setMinUpdateIntervalMillis(intervalMs * 4 / 5)
-            .setMaxUpdateDelayMillis(0).setGranularity(Granularity.GRANULARITY_FINE).setWaitForAccurateLocation(true).build(), cb, Looper.getMainLooper())
+    override fun start(intervalMs: Long, precise: Boolean) {
+        api.requestLocationUpdates(LocationRequest.Builder(if (precise) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY, intervalMs).setMinUpdateIntervalMillis(intervalMs * 4 / 5)
+            .setMaxUpdateDelayMillis(0).setGranularity(Granularity.GRANULARITY_FINE).setWaitForAccurateLocation(precise).build(), cb, Looper.getMainLooper())
     }
-    override fun now() {
-        api.getCurrentLocation(CurrentLocationRequest.Builder().setPriority(Priority.PRIORITY_HIGH_ACCURACY).setMaxUpdateAgeMillis(2000).setDurationMillis(20_000).build(), null)
+    override fun now() = once(Priority.PRIORITY_HIGH_ACCURACY, 20_000)
+    override fun check() = once(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 10_000)
+    private fun once(priority: Int, ms: Long) {
+        api.getCurrentLocation(CurrentLocationRequest.Builder().setPriority(priority).setMaxUpdateAgeMillis(2000).setDurationMillis(ms).build(), null)
             .addOnSuccessListener { l: Location? -> l?.let(on) }
     }
     override fun stop() { api.removeLocationUpdates(cb) }
@@ -52,22 +57,28 @@ private class Gps(c: Context, private val on: (Location) -> Unit) : Locator, Loc
     private val lm = c.getSystemService(LocationManager::class.java)
     private var every = 15_000L
     private var lastGps = 0L
-    private var running = false
+    private var running = false; private var precise = true
 
-    override fun start(intervalMs: Long) {
-        every = intervalMs; running = true; lm.removeUpdates(this)
-        for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER))
+    private fun usable(p: String) = p in lm.allProviders && lm.isProviderEnabled(p)
+    override fun start(intervalMs: Long, precise: Boolean) {
+        every = intervalMs; running = true; this.precise = precise; lm.removeUpdates(this)
+        val gps = precise || !usable(LocationManager.NETWORK_PROVIDER)
+        for (p in listOfNotNull(LocationManager.GPS_PROVIDER.takeIf { gps }, LocationManager.NETWORK_PROVIDER))
             if (p in lm.allProviders) lm.requestLocationUpdates(p, intervalMs, 0f, this, Looper.getMainLooper())
     }
     override fun onLocationChanged(l: Location) {
         // Cell and Wi-Fi positions only fill in when GPS has gone quiet, for example indoors.
         if (l.provider == LocationManager.GPS_PROVIDER) lastGps = l.elapsedRealtimeNanos
-        else if (lastGps != 0L && l.elapsedRealtimeNanos - lastGps < every * 3 * 1_000_000) return
+        else if (precise && lastGps != 0L && l.elapsedRealtimeNanos - lastGps < every * 3 * 1_000_000) return
         on(l)
     }
     override fun now() {
-        if (running) return start(every)
-        val p = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).firstOrNull { it in lm.allProviders && lm.isProviderEnabled(it) } ?: return
+        if (running && precise) return start(every)
+        once(listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER))
+    }
+    override fun check() = once(listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER))
+    private fun once(order: List<String>) {
+        val p = order.firstOrNull(::usable) ?: return
         LocationManagerCompat.getCurrentLocation(lm, p, null as android.os.CancellationSignal?, { Handler(Looper.getMainLooper()).post(it) }) { l: Location? -> l?.let(on) }
     }
     override fun stop() { running = false; lm.removeUpdates(this) }

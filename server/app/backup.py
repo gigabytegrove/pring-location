@@ -32,7 +32,13 @@ def make(keep: int, by_hand=False) -> str:
         src, dst = sqlite3.connect(DATA_DIR / "pring.db"), sqlite3.connect(raw)
         with src, dst:
             src.backup(dst, pages=2000, sleep=0.01)  # in steps, so phones can keep reporting meanwhile
+        try:
+            sound = dst.execute("PRAGMA quick_check").fetchone()[0] == "ok" and dst.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        except sqlite3.DatabaseError:
+            sound = False
         src.close(); dst.close()
+        if not sound:  # better no new backup than one that pushes out the last good one
+            raise RuntimeError("The database didn't pass its check, so no backup was made and the older ones were kept")
         part = BACKUP_DIR / (name + ".part")
         with open(raw, "rb") as i, gzip.open(part, "wb", 6) as o:
             shutil.copyfileobj(i, o)

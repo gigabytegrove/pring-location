@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS points(
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, ts INTEGER NOT NULL,
   lat REAL NOT NULL, lon REAL NOT NULL, acc REAL, alt REAL, speed REAL, bearing REAL, battery INTEGER,
   PRIMARY KEY(user_id, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS battery_log(  -- one row per change, to see what the app costs. version '': from before this was kept
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, ts INTEGER NOT NULL, level INTEGER NOT NULL,
+  charging INTEGER NOT NULL, version TEXT NOT NULL, PRIMARY KEY(user_id, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS presence(
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS photos(
@@ -213,7 +216,7 @@ class DB:
                                   ("phones", "low", "INTEGER NOT NULL DEFAULT 0"), ("phones", "quiet", "INTEGER NOT NULL DEFAULT 0"),
                                   # An admin asked for an update (when, and when an older app was told), and what the phone says about it.
                                   ("phones", "package", "TEXT"), ("phones", "up_ask", "INTEGER"), ("phones", "up_told", "INTEGER"),
-                                  ("phones", "up_state", "TEXT"), ("phones", "up_note", "TEXT"), ("phones", "up_at", "INTEGER"),
+                                  ("phones", "power", "TEXT NOT NULL DEFAULT ''"), ("phones", "up_state", "TEXT"), ("phones", "up_note", "TEXT"), ("phones", "up_at", "INTEGER"),
                                   ("pings", "loud", "INTEGER NOT NULL DEFAULT 0"), ("pings", "message", "TEXT NOT NULL DEFAULT ''"),
                                   ("pings", "stopped", "INTEGER"), ("events", "note", "TEXT"),
                                   ("users", "speed_limit", "REAL"), ("users", "off_until", "TEXT NOT NULL DEFAULT ''"),
@@ -244,6 +247,13 @@ class DB:
         for name, kind in (("due", "INTEGER"), ("others", "TEXT NOT NULL DEFAULT '[]'"), ("quiet", "INTEGER NOT NULL DEFAULT 0")):  # held back until everyone who came along is in, see settle()
             if name not in columns("notices"):
                 self.c.execute(f"ALTER TABLE notices ADD COLUMN {name} {kind}")
+
+        # What phones used before the log existed, worked out from their positions, so an improvement can be seen.
+        if not self.c.execute("SELECT 1 FROM kv WHERE key='battery_log'").fetchone():
+            self.c.execute("""INSERT OR IGNORE INTO battery_log SELECT user_id, ts, battery, battery>was, '' FROM
+                              (SELECT user_id, ts, battery, LAG(battery) OVER (PARTITION BY user_id ORDER BY ts) AS was FROM points WHERE battery IS NOT NULL)
+                              WHERE was IS NOT NULL AND battery<>was""")
+            self.c.execute("INSERT INTO kv VALUES('battery_log','1')")
 
         # Since 1.6.1 things are on until someone turns them off. Places where someone already chose their alerts keep that choice.
         if not self.c.execute("SELECT 1 FROM kv WHERE key='defaults_on'").fetchone():

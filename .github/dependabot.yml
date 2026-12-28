@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /server
+    schedule: { interval: weekly }
+    groups: { server: { patterns: ["*"] } }
+  - package-ecosystem: docker
+    directories: [/server, /android]
+    schedule: { interval: weekly }
+  - package-ecosystem: gradle
+    directory: /android
+    schedule: { interval: weekly }
+    groups: { android: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups: { actions: { patterns: ["*"] } }

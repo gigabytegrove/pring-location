@@ -1,5 +1,6 @@
 """Live connections: browsers, phones and Home Assistant all listen on one WebSocket."""
 import asyncio
+import time
 from dataclasses import dataclass, field
 
 
@@ -10,6 +11,13 @@ class Client:
     token: str
     view: bool = False  # the map inside the phone app: gets positions, unlike the phone's own command socket
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=500))
+    since: float = field(default_factory=time.monotonic)
+
+    def end(self):
+        """Whoever listens to the queue closes the connection. What was still in it comes again with the next one."""
+        while not self.queue.empty():
+            self.queue.get_nowait()
+        self.queue.put_nowait(None)
 
 
 class Hub:
@@ -20,9 +28,7 @@ class Hub:
     def _put(self, targets, msg):
         for c in targets:
             if c.queue.full():  # a stalled client reconnects and gets full state again
-                while not c.queue.empty():
-                    c.queue.get_nowait()
-                c.queue.put_nowait(None)
+                c.end()
             else:
                 c.queue.put_nowait(msg)
 

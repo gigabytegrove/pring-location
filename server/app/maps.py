@@ -32,6 +32,7 @@ resting: dict[tuple, float] = {}  # photos that just failed, and when to try the
 
 class NoPicture(Exception):
     pass
+KINDS = ("PNG", "JPEG", "WEBP")  # what map providers send. Readers for anything else stay out of reach of whatever answers
 
 
 def check_url(url: str) -> str:
@@ -147,7 +148,7 @@ async def block(http, base: Path, bx: int, by: int) -> bytes:
 
 def cut(body: bytes, up: int, x: int, y: int) -> bytes:
     """One square out of a wider picture, `up` levels closer."""
-    im = Image.open(io.BytesIO(body)).convert("RGB")
+    im = Image.open(io.BytesIO(body), formats=KINDS).convert("RGB")
     n = im.width / 2 ** up
     left, top = (x % 2 ** up) * n, (y % 2 ** up) * n
     return jpeg(im.resize((256, 256), Image.LANCZOS, box=(left, top, left + n, top + n)))
@@ -161,7 +162,7 @@ def jpeg(im: Image.Image) -> bytes:
 
 def names(street_square: bytes) -> Image.Image:
     """Names and roads lifted from the street map: names turn white with a dark edge, roads become a thin veil in their own color."""
-    im = Image.open(io.BytesIO(street_square)).convert("RGB")
+    im = Image.open(io.BytesIO(street_square), formats=KINDS).convert("RGB")
     r, g, b = im.split()
     ink = im.convert("L").point(lambda v: max(0, min(255, int((150 - v) * 2.6))))
     edge = ink.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.GaussianBlur(1)).point(lambda v: int(v * .75))
@@ -176,7 +177,7 @@ def names(street_square: bytes) -> Image.Image:
 
 
 def blend(photo_square: bytes, street_square: bytes) -> bytes:
-    im = Image.open(io.BytesIO(photo_square)).convert("RGBA").resize((256, 256))
+    im = Image.open(io.BytesIO(photo_square), formats=KINDS).convert("RGBA").resize((256, 256))
     im.alpha_composite(names(street_square).resize((256, 256)))
     return jpeg(im.convert("RGB"))
 

@@ -94,7 +94,7 @@ class PringTest {
         online = false
         repeat(3) { Engine.onFix(fix(1000L + it, 40.0)) }; settle()
         assertEquals(3, Engine.queue.size()); assertNotNull(Engine.lastError)
-        online = true
+        online = true; settle(60_000)
         Engine.onFix(fix(5000, 40.1)); settle()
         assertEquals(0, Engine.queue.size()); assertNull(Engine.lastError)
         assertEquals(listOf(4), seen.filter { it.first == "/api/points" }.map { it.second.getJSONArray("points").length() })
@@ -141,55 +141,155 @@ class PringTest {
         p.moved(fix(1, 40.0), 0)
         assertEquals(15_000, p.interval(s, 299_000)); assertEquals(60_000, p.interval(s, 300_000))
         p.moved(fix(2, 40.002), 310_000); assertEquals(15_000, p.interval(s, 311_000))
+        assertEquals(60_000, p.interval(s, 700_000)); p.going(700_000); assertEquals("leaving counts before any distance is covered", 15_000, p.interval(s, 701_000))
+        assertEquals(54_000, p.resting(s)); s.config = config().put("rest_interval_s", 15); assertEquals("turned off", 15_000, p.resting(s))
+        s.config = config().put("ping_interval_s", 300); assertEquals("never silent for a full minute", 54_000, p.resting(s)); s.config = config()
         s.sosId = "x"; assertEquals(5_000, p.interval(s, 999_000))
     }
 
-    @Test fun gpsPausesOnlyWhileThePhoneLiesStill() {
-        val r = Rest(); var now = 1_000_000L
-        fun lie(seconds: Int, shake: Float = 0f) { repeat(seconds * 5) { now += 200; r.sample(.02f * (it % 2) + shake, 0f, 9.8f, now) } }
-        fun at(lat: Double, acc: Float = 12f, v: Float = 0f) = r.fix(fix(now, lat).apply { accuracy = acc; speed = v }, now)
-        assertFalse("nothing known yet", r.begin(now))
-        at(40.0); lie(30); at(40.0); assertFalse("too soon", r.begin(now))
-        lie(31); at(40.0001, 8f); assertTrue(r.begin(now))
-        val p = r.report(); assertEquals("the best position measured here", 8f, p.accuracy, 0f); assertEquals(0f, p.speed, 0f)
-        assertTrue("as of now", System.currentTimeMillis() - p.time < 5_000)
-        // GPS wandering a little, or a worse position from Wi-Fi, is not movement and doesn't move the person on the map.
-        assertFalse(at(40.0003, 30f)); assertTrue(r.resting); assertEquals(40.0001, r.report().latitude, 0.0)
-        // Picked up: over at once, and not again before another quiet minute.
-        now += 200; assertTrue(r.sample(.4f, 0f, 9.8f, now)); assertFalse(r.resting); assertFalse(r.begin(now))
-        lie(61); at(40.0001, 8f); assertTrue(r.begin(now))
-        // GPS says otherwise, for example on a very smooth train: believed at once.
-        assertTrue(at(40.01, 10f, 20f)); assertFalse(r.begin(now))
-        // Moving smoothly without a single jolt never starts a rest.
-        repeat(20) { lie(15); at(40.01 + it * .003, 10f, 22f); assertFalse(r.begin(now)) }
-        // No motion sensor, or one that fell asleep, means no pause.
-        lie(10); at(40.2); lie(61); at(40.2); now += Rest.DEAF + 1; assertTrue(r.deaf(now)); assertFalse(r.begin(now))
-        lie(61); at(40.2, 400f); val vague = Rest(); assertFalse(vague.begin(now))
+    /** A phone in time: t in seconds of lying, stirring or walking, with a position every 15 s while GPS or Wi-Fi is on. */
+    private inner class Phone(seat: Boolean, var lat: Double? = 40.0, var acc: Float = 12f) {
+        var now = 1_000_000L; val r = Rest(now).apply { canSeat = seat }; var gps = 0; private var n = 0
+        fun live(seconds: Int, tilt: Float = 0f, v: Float = 0f, step: Float = 0f) = apply { repeat(seconds * 5) {
+            now += 200; n++; r.sample(.02f * (n % 2) + tilt * (n % 3), 0f, 9.8f + step * (n % 3 - 1), now)
+            if (n % 75 == 0 && lat != null && r.mode != Rest.Mode.STILL) r.fix(fix(now, lat!!).apply { accuracy = acc; speed = v }, now)
+            r.settle(now); if (n % 5 == 0 && r.mode == Rest.Mode.MOVING) gps++
+        } }
     }
 
-    /** The whole service: reports keep coming every interval while GPS rests, and it is back at the first movement and for a call for help. */
-    @Test fun reportsGoOnWhileGpsRests() {
-        shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-        val sm = app.getSystemService(android.hardware.SensorManager::class.java); val sensor = org.robolectric.shadows.ShadowSensor.newInstance(android.hardware.Sensor.TYPE_ACCELEROMETER)
-        shadowOf(sm).addSensor(sensor); val lm = app.getSystemService(android.location.LocationManager::class.java)
+    @Test fun lyingStillPausesEverything() {
+        val p = Phone(seat = true).live(50); assertEquals("too soon", Rest.Mode.MOVING, p.r.mode)
+        p.live(35); assertEquals(Rest.Mode.STILL, p.r.mode)
+        val at = p.r.report(p.now)!!; assertEquals(12f, at.accuracy, 0f); assertEquals(0f, at.speed, 0f); assertTrue("as of now", System.currentTimeMillis() - at.time < 5_000)
+        // A worse position a little off is not movement, and doesn't move the person on the map.
+        assertFalse(p.r.fix(fix(p.now, 40.0003).apply { accuracy = 30f }, p.now)); assertEquals(40.0, p.r.report(p.now)!!.latitude, 0.0)
+        // A buzz: GPS stays off, and it lies still again within half a minute.
+        p.gps = 0; p.live(1, tilt = .5f); assertEquals(Rest.Mode.SEATED, p.r.mode); p.live(35); assertEquals(Rest.Mode.STILL, p.r.mode); assertEquals(0, p.gps)
+        // Wi-Fi says it is somewhere else: believed at once.
+        assertTrue(p.r.fix(fix(p.now, 40.01), p.now)); assertEquals(Rest.Mode.MOVING, p.r.mode)
+    }
+
+    @Test fun aPocketNeedsNoGpsUntilItLeaves() {
+        val p = Phone(seat = true).live(300, tilt = .4f); assertEquals(Rest.Mode.SEATED, p.r.mode)
+        p.gps = 0; p.live(3600, tilt = .4f); assertEquals("an hour in a pocket without GPS", 0, p.gps); assertNotNull(p.r.report(p.now))
+        p.live(12, step = 3f); assertEquals("walking", Rest.Mode.MOVING, p.r.mode)
+        p.live(300, step = 3f); assertEquals("still walking, wherever", Rest.Mode.MOVING, p.r.mode)
+        p.live(300, tilt = .4f); assertEquals(Rest.Mode.SEATED, p.r.mode)
+        assertTrue("the motion chip noticed a departure", p.r.going(p.now)); assertEquals(Rest.Mode.MOVING, p.r.mode)
+        // Without that chip, only lying still counts.
+        assertEquals(Rest.Mode.MOVING, Phone(seat = false).live(3600, tilt = .4f).r.mode); assertEquals(Rest.Mode.STILL, Phone(seat = false).live(100).r.mode)
+        // On a smooth train nothing stirs, but the position moves.
+        val t = Phone(seat = true); repeat(40) { t.lat = 40.0 + it * .003; t.live(15, v = 22f); assertEquals(Rest.Mode.MOVING, t.r.mode) }
+    }
+
+    @Test fun badReceptionIsNoReasonToKeepSearching() {
+        val weak = Phone(seat = true, acc = 400f).live(100); assertEquals(Rest.Mode.STILL, weak.r.mode); assertEquals(400f, weak.r.report(weak.now)!!.accuracy, 0f)
+        assertFalse("a cell tower that is off by its usual error", weak.r.fix(fix(weak.now, 40.004).apply { accuracy = 500f }, weak.now))
+        val none = Phone(seat = true, lat = null).live(100); assertEquals(Rest.Mode.MOVING, none.r.mode)
+        none.live(60); assertEquals("nothing for two minutes", Rest.Mode.STILL, none.r.mode); assertNull("never a made-up position", none.r.report(none.now))
+        // In a basement, moved since the last position: not reported as if it were known.
+        val p = Phone(seat = true).live(100); p.lat = null; p.live(1, tilt = .5f); p.live(400); assertNull(p.r.report(p.now))
+        // No motion sensor, or one that fell asleep, means GPS stays on.
+        val d = Rest(0); d.canSeat = true; d.fix(fix(1, 40.0), 1); assertFalse(d.settle(10_000_000)); assertEquals(Rest.Mode.MOVING, d.mode)
+    }
+
+    private fun sensor(type: Int) = org.robolectric.shadows.ShadowSensor.newInstance(type)
+    private fun allow() = shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+    private val points get() = synchronized(seen) { seen.filter { it.first == "/api/points" }.sumOf { it.second.getJSONArray("points").length() } }
+    private val sm get() = app.getSystemService(android.hardware.SensorManager::class.java)
+    private val lm get() = app.getSystemService(android.location.LocationManager::class.java)
+    private val gps get() = shadowOf(lm).getLocationRequests(android.location.LocationManager.GPS_PROVIDER).isNotEmpty()
+    private fun pass(seconds: Int, x: Float = 0f, fixes: Boolean = true) { repeat(seconds * 5) {
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
+        shadowOf(sm).sendSensorEventToListeners(org.robolectric.shadows.ShadowSensorManager.createSensorEvent(3, android.hardware.Sensor.TYPE_ACCELEROMETER).apply { values[0] = x; values[2] = 9.8f; timestamp = android.os.SystemClock.elapsedRealtimeNanos() })
+        val clocks = shadowOf(app.getSystemService(android.app.AlarmManager::class.java)) // the simulated phone doesn't ring them by itself
+        clocks.scheduledAlarms.filter { a -> a.type == android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP && a.triggerAtMs <= android.os.SystemClock.elapsedRealtime() }.forEach(clocks::fireAlarm)
+        if (fixes && it % 75 == 74 && gps) shadowOf(lm).simulateLocation(fix(System.currentTimeMillis(), 40.0).apply { accuracy = 8f; elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
+        shadowOf(Looper.getMainLooper()).idle()
+    }; settle() }
+    private fun sharing(vararg sensors: Int, test: () -> Unit) {
+        allow(); sensors.forEach { shadowOf(sm).addSensor(sensor(it)) }
         shadowOf(lm).setProviderEnabled(android.location.LocationManager.GPS_PROVIDER, true); shadowOf(lm).setLocationEnabled(true)
-        val gps = { shadowOf(lm).getLocationRequests(android.location.LocationManager.GPS_PROVIDER).isNotEmpty() }
-        val points = { synchronized(seen) { seen.filter { it.first == "/api/points" }.sumOf { it.second.getJSONArray("points").length() } } }
-        fun pass(seconds: Int, x: Float = 0f, fixes: Boolean = true) { repeat(seconds * 5) {
-            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
-            shadowOf(sm).sendSensorEventToListeners(org.robolectric.shadows.ShadowSensorManager.createSensorEvent(3, android.hardware.Sensor.TYPE_ACCELEROMETER).apply { values[0] = x; values[2] = 9.8f })
-            if (fixes && it % 75 == 74 && gps()) shadowOf(lm).simulateLocation(fix(System.currentTimeMillis(), 40.0).apply { accuracy = 8f; elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos() })
-            shadowOf(android.os.Looper.getMainLooper()).idle()
-        }; settle() }
-        val service = org.robolectric.Robolectric.buildService(TrackerService::class.java).create().startCommand(0, 1)
+        val service = Robolectric.buildService(TrackerService::class.java).create().startCommand(0, 1)
+        try { test() } finally { Engine.store.sosId = null; service.destroy() }
+        assertNull(Engine.uploaded); assertFalse(Awake.always)
+    }
+
+    /** The whole service: a still phone goes on reporting, a little less often, and is back at the first movement and for a call for help. */
+    @Test fun reportsGoOnWhileGpsRests() = sharing(android.hardware.Sensor.TYPE_ACCELEROMETER) {
+        assertTrue(gps); pass(100); assertFalse("lying still for more than a minute", gps)
+        val before = points; pass(300, fixes = false); assertTrue("once a minute: ${points - before}", points - before in 5..7)
+        assertEquals("still", seen.last { it.first == "/api/points" }.second.getString("power"))
+        assertTrue("without the motion chip the processor stays on", Awake.always)
+        pass(1, x = 1f); assertTrue("moved", gps)
+        val moving = points; pass(30); assertTrue("reporting again: ${points - moving}", points - moving >= 1)
+        pass(100); assertFalse(gps)
+        Engine.store.sosId = "s"; Engine.onConfig!!(); assertTrue("never in an emergency", gps); Engine.store.sosId = null; Engine.onConfig!!()
+    }
+
+    /** With the motion chip and freedom from battery limits, the processor sleeps between the reports of a still phone. */
+    @Test fun theProcessorSleepsWhileThePhoneLiesStill() {
+        shadowOf(app.getSystemService(android.os.PowerManager::class.java)).setIgnoringBatteryOptimizations(app.packageName, true)
+        val alarms = shadowOf(app.getSystemService(android.app.AlarmManager::class.java))
+        val ask = Stillness.ask; var chip: android.hardware.TriggerEventListener? = null; Stillness.ask = { _, l, _ -> chip = l; true }
         try {
-            assertTrue(gps()); pass(100); assertFalse("lying still for more than a minute", gps())
-            val before = points(); pass(60, fixes = false); assertTrue("reports go on: ${points() - before}", points() - before >= 3)
-            pass(1, x = 1f); assertTrue("moved", gps())
-            pass(100); assertFalse(gps())
-            Engine.store.sosId = "s"; Engine.onConfig!!(); assertTrue("never in an emergency", gps()); Engine.store.sosId = null; Engine.onConfig!!()
-        } finally { Engine.store.sosId = null; service.destroy() }
-        assertNull(Engine.uploaded)
+        sharing(android.hardware.Sensor.TYPE_ACCELEROMETER, android.hardware.Sensor.TYPE_SIGNIFICANT_MOTION) {
+            assertTrue(Awake.always); pass(100)
+            assertFalse(gps); assertFalse("may sleep", Awake.always); assertEquals("asleep", Engine.power)
+            val next = alarms.scheduledAlarms.single { it.type == android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP }
+            assertTrue("an alarm clock takes over", next.triggerAtMs - android.os.SystemClock.elapsedRealtime() in 1..54_000)
+            val before = points; pass(300, fixes = false); assertTrue("reports go on: ${points - before}", points - before in 5..7); assertFalse(Awake.always)
+            // Someone else needs help: this phone stays awake until that is over.
+            active = JSONArray().put(alert("a5", 9, "Lee")); Engine.handler.post { Engine.upload() }; settle(); shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("awake during an alarm", Awake.always); assertFalse("which is no reason to use GPS", gps)
+            active = JSONArray(); Engine.handler.post { Engine.upload() }; settle(); shadowOf(Looper.getMainLooper()).idle()
+            pass(20); assertFalse("asleep again", Awake.always)
+            // The chip notices that the phone is taken along: GPS and frequent reports at once.
+            chip!!.onTrigger(null); shadowOf(Looper.getMainLooper()).idle(); assertTrue(gps && Awake.always); assertEquals("moving", Engine.power)
+            assertTrue(alarms.scheduledAlarms.none { it.type == android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP })
+            pass(100); assertFalse(Awake.always)
+            // A phone maker that holds the clock back: from then on this phone stays awake, and reports go on.
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMinutes(10)); pass(1)
+            assertTrue("no more trust in the clock", Awake.always); val late = points; pass(150); assertTrue(points - late >= 2); assertTrue(Awake.always); assertEquals("still", Engine.power)
+            // My own call for help.
+            Engine.store.sosId = "s"; Engine.onConfig!!(); assertTrue(gps && Awake.always); assertEquals("moving", Engine.power)
+        }
+        } finally { Stillness.ask = ask }
+    }
+
+    @Test fun anUnreachableServerIsAskedLessAndLess() {
+        online = false; val t = CopyOnWriteArrayList<Long>(); val normal = web.dispatcher
+        web.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse { if (request.path == "/api/points" && !online) t += android.os.SystemClock.elapsedRealtime(); return normal.dispatch(request) } }
+        fun drive(minutes: Int) = repeat(minutes * 4) { Engine.onFix(fix(10_000L * (++clock), 40.0)); settle(15_000) }
+        drive(10); assertTrue("${t.size} tries in ten minutes", t.size in 8..14)
+        assertEquals("nothing is lost", 40, Engine.queue.size())
+        val n = t.size; Engine.callForHelp(); settle(); Engine.onFix(fix(9_999_999, 40.0)); settle(); assertTrue("but at once in an emergency", t.size > n)
+        online = true; settle(4_000); Engine.onFix(fix(9_999_998, 40.0)); settle(); assertEquals(0, Engine.queue.size()); assertNull(Engine.lastError)
+    }
+    private var clock = 0
+
+    @Test fun reportsUseTheOpenConnection() {
+        val got = CopyOnWriteArrayList<JSONObject>(); var mute = false; var code = 200
+        val live = MockWebServer().apply { enqueue(MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                val m = JSONObject(text); got += m; if (!mute) webSocket.send(JSONObject().put("type", "points").put("n", m.getInt("n")).put("code", code).put("detail", "no").put("reply", syncBody()).toString())
+            }
+        })); start() }
+        val ready = java.util.concurrent.CountDownLatch(1)
+        val ws = Net.socket(live.url("/").toString().trimEnd('/'), "t", object : okhttp3.WebSocketListener() {
+            override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) { Live.open(webSocket); ready.countDown() }
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) { assertTrue(Live.answer(text)) }
+        })
+        try {
+            assertTrue(ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            Engine.onFix(fix(1000, 40.0)); settle()
+            assertEquals(1, got.size); assertEquals(0, count("/api/points")); assertEquals(0, Engine.queue.size()); assertNull(Engine.lastError)
+            code = 422; Engine.onFix(fix(1500, 40.0)); settle(); assertEquals("a refused report is skipped, not repeated forever", 0, Engine.queue.size())
+            code = 200; repeat(450) { Engine.queue.add(2000L + it, JSONObject().put("ts", 2000L + it).put("lat", 40.123456789).put("lon", -75.123456789).put("acc", 12.5).put("alt", 100.25).put("speed", 3.25).put("bearing", 120.5).put("battery", 80)) }
+            Engine.handler.post { Engine.upload() }; settle(); assertEquals("a long backlog goes the ordinary way", 1, count("/api/points"))
+            assertFalse(Live.answer("""{"type":"ping"}"""))
+            Live.close(ws); Engine.onFix(fix(9000, 40.0)); settle(); assertEquals("and so does everything once it is closed", 2, count("/api/points")); assertEquals(0, Engine.queue.size())
+        } finally { Live.close(null); ws.cancel(); live.shutdown() }
     }
 
     @Test fun oneAlertGrowsWithoutAnotherSound() {

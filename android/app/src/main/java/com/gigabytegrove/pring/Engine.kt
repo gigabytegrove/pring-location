@@ -46,6 +46,8 @@ object Engine {
     @Volatile var onConfig: (() -> Unit)? = null
     @Volatile var fixNow: (() -> Unit)? = null
     @Volatile var uploaded: (() -> Unit)? = null
+    /** How the phone is saving power right now, for the server. Set by the service. */
+    @Volatile var power = ""
     /** How many of this app's screens are showing. */
     @Volatile var visible = 0
 
@@ -73,7 +75,7 @@ object Engine {
             if (l.hasBearing() && l.bearing in 0f..360f) put("bearing", l.bearing.toDouble())
             battery().first?.let { put("battery", it) }
         })
-        upload()
+        uploadIfDue()
     }
 
     private fun battery(): Pair<Int?, Boolean> {
@@ -89,6 +91,14 @@ object Engine {
         else -> "ok"
     }
 
+    private var fails = 0; private var notBefore = 0L
+    /** While the server can't be reached: every report at first, then less and less often. Positions wait on the phone meanwhile. */
+    private fun uploadIfDue() { if (store.sosId != null || SystemClock.elapsedRealtime() >= notBefore) upload() else changed() }
+    private fun later() {
+        val most = if (power == "still" || power == "asleep") 5 * 60_000L else 60_000L
+        notBefore = SystemClock.elapsedRealtime() + if (fails == 0) 0 else minOf(15_000L shl minOf(fails - 1, 6), most); fails++
+    }
+
     /** Sends everything waiting, or just a sign of life. Runs on the engine thread. */
     fun upload() {
         val server = store.server ?: return; val token = store.token ?: return
@@ -98,22 +108,22 @@ object Engine {
                 val (level, charging) = battery()
                 val (drives, lastDrive) = queue.drive()
                 val body = JSONObject().put("points", points).put("drive", drives).put("charging", charging).put("gps", gpsState())
-                    .put("app_version", Net.VERSION).put("package", BuildConfig.APPLICATION_ID).put("update", Updater.report()).put("nav", Navigation.report() ?: JSONObject.NULL).apply { level?.let { put("battery", it) } }
-                val reply = try { Net.post(server, token, "points", body) } catch (e: HttpError) {
+                    .put("app_version", Net.VERSION).put("package", BuildConfig.APPLICATION_ID).put("update", Updater.report()).put("power", power).put("nav", Navigation.report() ?: JSONObject.NULL).apply { level?.let { put("battery", it) } }
+                val reply = try { Live.points(body) ?: Net.post(server, token, "points", body) } catch (e: HttpError) {
                     if (e.code != 422) throw e
                     Log.e(TAG, "Server refused a batch of ${points.length()} locations; skipping it", e)
                     queue.removeThrough(last); queue.removeDrive(lastDrive); continue
                 }
                 if (points.length() > 0) queue.removeThrough(last)
                 if (drives.length() > 0) queue.removeDrive(lastDrive)
-                lastUpload = SystemClock.elapsedRealtime(); lastError = null
+                lastUpload = SystemClock.elapsedRealtime(); lastError = null; fails = 0; notBefore = 0
                 sync(reply)
             } while (queue.size() > 0)
             uploaded?.invoke(); keepCopy() // everything that needs the radio, while it is on
         } catch (e: HttpError) {
-            if (e.code == 401) disconnected() else lastError = e.message
+            if (e.code == 401) disconnected() else { lastError = e.message; later() }
         } catch (e: IOException) {
-            lastError = "Can't reach the server"; move()
+            lastError = "Can't reach the server"; later(); move()
         } catch (e: org.json.JSONException) {
             Log.e(TAG, "Unreadable reply from the server", e); lastError = "The server sent a reply this app can't read. Update the app."
         }
@@ -125,21 +135,22 @@ object Engine {
     }
 
     private var refreshed = -REFRESH; private var days = -HOUR
-    private const val REFRESH = 5 * 60_000L; private const val HOUR = 60 * 60_000L
+    private const val REFRESH = 5 * 60_000L; private const val UNSEEN = 30 * 60_000L; private const val HOUR = 60 * 60_000L
     fun keepCopy() {
         val now = SystemClock.elapsedRealtime()
-        if (!store.paired || lastError != null || now - refreshed < (if (Widget.used(ctx) && ctx.getSystemService(android.os.PowerManager::class.java).isInteractive) 60_000L else REFRESH)) return
-        refreshed = now
+        val seen = ctx.getSystemService(android.os.PowerManager::class.java).isInteractive
+        if (!store.paired || lastError != null || now - refreshed < (if (!seen) UNSEEN else if (Widget.used(ctx)) 60_000L else REFRESH)) return
+        refreshed = now; Awake.during(15_000)
         val all = now - days >= HOUR; if (all) days = now
         // On its own thread: a slow download must never hold up a call for help.
         kotlin.concurrent.thread(name = "pring-copy") { try { bridge.refresh(ctx, all); if (all) tiles.trim() } catch (e: Exception) { Log.w(TAG, "Offline copy not refreshed", e) } }
     }
 
     /** Called every interval, so the server hears from us even when GPS has nothing new. */
-    fun heartbeat(interval: Long) = handler.post {
+    fun heartbeat(interval: Long, now: Boolean = false) = handler.post {
         if (store.paired) Updater.consider()
         pushSos()
-        if (SystemClock.elapsedRealtime() - lastUpload > interval * 3 / 2) upload()
+        if (now || SystemClock.elapsedRealtime() - lastUpload > interval * 3 / 2) uploadIfDue()
     }
 
     // ------------------------------------------------------------ commands from the server
@@ -317,7 +328,7 @@ object Engine {
         queue.clear(); store.clear(); mirror.clear()
         store.server = server; store.person = reply.getString("person"); store.personId = reply.getInt("user_id")
         store.config = reply.getJSONObject("config"); store.token = reply.getString("token")
-        lastError = null; changed()
+        lastError = null; fails = 0; notBefore = 0; changed()
     }
 
     private var asked = -HOUR
@@ -341,7 +352,7 @@ object Engine {
     private fun disconnected() { forget(); Notify.attention(ctx.getString(R.string.was_disconnected)) }
 
     fun forget() {
-        Siren.stop(); Ring.answer(); Navigation.clear(); alerts = emptyList(); mySos = null; announced.clear()
+        fails = 0; notBefore = 0; Siren.stop(); Ring.answer(); Navigation.clear(); alerts = emptyList(); mySos = null; announced.clear()
         store.clear(); queue.clear(); mirror.clear(); tiles.clear(); refreshed = -REFRESH; days = -HOUR; Widget.redraw(ctx)
         ctx.stopService(Intent(ctx, TrackerService::class.java))
         changed()

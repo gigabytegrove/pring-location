@@ -7,7 +7,7 @@
 <!-- GIGABYTE GROVE REPOSITORY BADGES START -->
 <p align="center">
   <a href="https://github.com/gigabytegrove/pring-location"><img alt="GitHub repository" src="https://img.shields.io/badge/GitHub-Repository-181717?logo=github&logoColor=white"></a>
-  <a href="https://github.com/gigabytegrove/pring-location/stargazers"><img alt="GitHub stars" src="https://img.shields.io/badge/GitHub-Stars-181717?logo=github"></a>
+  <a href="https://github.com/gigabytegrove/pring-location/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/gigabytegrove/pring-location?style=flat&label=Stars&logo=github"></a>
   <a href="https://github.com/gigabytegrove/pring-location/issues"><img alt="Issues" src="https://img.shields.io/badge/Issues-View-555555?logo=github"></a>
   <a href="https://github.com/gigabytegrove/pring-location/releases"><img alt="Releases" src="https://img.shields.io/badge/Releases-View-555555?logo=github"></a>
   <a href="https://paypal.me/gigabytegrove"><img alt="Donate via PayPal" src="https://img.shields.io/badge/Donate-PayPal-0070BA?logo=paypal&logoColor=white"></a>
@@ -46,7 +46,7 @@ Self-hosted family location sharing: a Docker server with a web map, an Android 
 - **Texts for help:** if the server can't be reached, one tap opens a text to your family with your position
 - **Driving reports:** distance, top speed, hard brakes and fast starts, for each trip
 - **Crash detection (experimental)**
-- **15-second updates,** changed on the server and applied to phones within moments
+- **15-second updates,** changed on the server and applied to phones within moments. Phones that lie still check in once a minute and sleep in between
 
 ## Install
 
@@ -106,6 +106,8 @@ docker compose exec pring python -m app.rescue password alex       # new passwor
 docker compose exec pring python -m app.rescue two-step-off alex   # lost the authenticator and the recovery codes
 docker compose exec pring python -m app.rescue reset-access        # allow http again, forget the proxies set in the web page
 ```
+
+Pring also tells you, in Messages, when your account moves to another phone. Admins hear about a new Home Assistant connection, and when a nightly backup fails.
 
 Refused sign-ins are also in `docker compose logs pring` as `Sign-in refused from <address>`, for tools such as fail2ban. Your router should forward only the proxy's port 443, never 8420.
 
@@ -170,8 +172,6 @@ Your positions are stored and sent when the connection returns. Pings and calls 
 ## Home Assistant
 
 In HACS, add this repository as a custom repository of type **Integration** and install Pring, or copy `custom_components/pring` into your `config/custom_components`. Restart, then add **Pring** under Settings, Devices & services. It asks for the server address and a code from Pring's **Settings, Connect Home Assistant**.
-
-HACS only works with public repositories. While this one is private, copy the folder.
 
 **Dashboard cards.** Edit a dashboard, choose **Add card**, and search for Pring:
 
@@ -256,13 +256,21 @@ actions:
 
 Tracking settings are under **Settings, Tracking** in the web UI: update interval, a slower interval while staying put, what counts as a stop, history length (30 days by default), units, and the emergency number. Server settings are in `.env`; each is explained in `.env.example`.
 
-**Battery.** Phones report every 15 seconds, always. To keep that affordable, the app doesn't repeat work that can't change the answer:
+**Battery.** Phones report every 15 seconds while they are on the move or in use. To keep that affordable, the app works out how much it really has to do:
 
-- While a phone lies completely still for a minute, on a desk or a nightstand, GPS pauses and the reports carry the best position measured there. The motion sensor starts GPS again within about a second of the phone being moved. GPS also checks by itself every two minutes, and never pauses during a call for help.
-- The connection for pings and alarms is kept alive together with the reports, so the radio isn't woken in between.
-- The home screen widget refreshes while the screen is on, not all night.
+| The phone is | What runs | It reports |
+| --- | --- | --- |
+| On the move | GPS and the processor | Every 15 seconds, or every 5 during a call for help |
+| In a pocket or a hand, in one spot for two minutes | Motion sensors, and Wi-Fi twice a minute. No GPS | Every 15 seconds |
+| Lying still for a minute | Only the motion sensors. The processor sleeps in between | About once a minute |
 
-A phone in a pocket or a car keeps GPS on the whole time. If a phone still drains too fast, raise "When staying put, send every".
+- Walking or driving off ends all of that, usually within seconds: the phone's motion chip wakes the app. A buzz or a nudge doesn't start GPS.
+- In between, the phone asks Wi-Fi where it is, and starts GPS if that is somewhere else.
+- During a call for help, your own or someone else's, the phone stays awake. A phone calling for help also keeps GPS on.
+- When the server can't be reached, the phone tries less and less often, and at once when the network changes. Positions are kept and sent later.
+- The processor sleeps only on phones that have a motion chip and where **Run in the background** is allowed. If a phone maker holds back the app's clock anyway, Pring notices and keeps that phone's processor on.
+
+To see what it costs, click a phone under **Settings, Family and friends**. It shows the battery use for each version of the app, and what the phone is doing right now. Everything on the phone counts, not only Pring. For still phones to report as often as moving ones, set **When lying still, check in every** to 15 under **Settings, Tracking**.
 
 **Renaming.** Set `PRING_NAME`, then rebuild both the server and the APK. Phones and data carry over.
 
@@ -296,7 +304,7 @@ Android accepts an update only if it is signed with the same key, so keep `signi
 
 Google is bringing [developer verification](https://developer.android.com/developer-verification) to all certified Android phones from 2027. Installs and updates from outside a store may then need a one-time setting on each phone, or a free limited-distribution registration of the app.
 
-**Backups.** The server copies its database to `backups/` every night at 3 AM and keeps the last 14. Change the hour and the number under **Settings, Tracking**, or make one by hand under **Settings, Backups**. They are on the same disk until you copy them elsewhere: set `PRING_BACKUP_DIR` in `.env` to a folder on another disk or a network share, and `TZ` to your time zone. Backups contain everyone's history and are not encrypted.
+**Backups.** The server copies its database to `backups/` every night at 3 AM and keeps the last 14. Each copy is checked first, so a damaged one never replaces a good one. Change the hour and the number under **Settings, Tracking**, or make one by hand under **Settings, Backups**. They are on the same disk until you copy them elsewhere: set `PRING_BACKUP_DIR` in `.env` to a folder on another disk or a network share, and `TZ` to your time zone. Backups contain everyone's history and are not encrypted.
 
 To put one back:
 
@@ -324,8 +332,18 @@ docker build -t pring:local server && docker run --rm -v "$PWD/server/tests:/srv
 docker compose run --rm --build apk test
 # Home Assistant integration
 docker run --rm -v "$PWD:/w" -w /w python:3.13 \
-  sh -c "pip install -q pytest-homeassistant-custom-component && python -m pytest -q -c tests/ha/pytest.ini tests/ha"
+  sh -c "pip install -q pytest-homeassistant-custom-component home-assistant-frontend && python -m pytest -q -c tests/ha/pytest.ini tests/ha"
 ```
+
+These run on GitHub for every change, together with a search for security mistakes and known vulnerabilities.
+
+## Security
+
+Found a problem? [Report it privately](https://github.com/gigabytegrove/pring-location/security/advisories/new). [SECURITY.md](SECURITY.md) has the details.
+
+## License
+
+[MIT](LICENSE)
 
 ## Third-party parts
 

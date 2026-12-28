@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
-from . import VERSION, access, backup, maps, settings
+from . import VERSION, access, backup, maps, power, settings
 from .db import AVATARS, CATEGORIES, COLORS, DB, MARKERS, check_password, digest, guess_category, guess_icon, hash_password, now_ms, words_of
 from .events import movement
 from .hub import Client, Hub
@@ -49,6 +49,7 @@ hub = Hub()
 def cleanup():
     cfg, now = db.config(), now_ms()
     db.run("DELETE FROM points WHERE ts < ?", now - cfg.retention_days * DAY)
+    db.run("DELETE FROM battery_log WHERE ts < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM pings WHERE created < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM events WHERE ts < ?", now - cfg.retention_days * DAY)
     db.run("DELETE FROM drive_events WHERE ts < ?", now - cfg.retention_days * DAY)
@@ -90,7 +91,11 @@ def minute():
     last = db.one("SELECT value FROM kv WHERE key='backup_day'")
     if time.localtime().tm_hour == cfg.backup_hour and (not last or last["value"] != today):
         db.run("INSERT OR REPLACE INTO kv VALUES('backup_day',?)", today)
-        log.info("Backed up the database to %s", backup.make(cfg.backup_keep))
+        try:
+            log.info("Backed up the database to %s", backup.make(cfg.backup_keep))
+        except Exception as e:
+            log.exception("The nightly backup failed")
+            tell_admins(f"Last night's backup failed: {str(e)[:200] or type(e).__name__}. The older backups are still there. Look under Settings, Backups.")
 
 
 async def every_minute():
@@ -296,6 +301,11 @@ def tell_owner(uid: int, text: str):
     push_message(mid)
 
 
+def tell_admins(text: str):
+    for u in db.all("SELECT id FROM users WHERE admin=1"):
+        tell_owner(u["id"], text)
+
+
 def flag(key: str) -> bool:
     return db.one("SELECT 1 FROM kv WHERE key=?", key) is not None
 
@@ -478,7 +488,8 @@ def device(uid: int) -> dict | None:
     return {"model": ph["model"], "version": (ph["app_version"] or "").split(" (")[0], "code": code, "last_seen": ph["last_seen"],
             "battery": ph["battery"], "charging": bool(ph["charging"]), "latest": app and app["name"], "latest_code": app and app["code"],
             "behind": behind, "moved": moved, "asked": ph["up_ask"] if behind else None, "reports": ph["up_state"] is not None,
-            "state": ph["up_state"], "note": ph["up_note"], "state_at": ph["up_at"]}
+            "state": ph["up_state"], "note": ph["up_note"], "state_at": ph["up_at"], "power": ph["power"],
+            "use": power.usage(db.all("SELECT ts,level,charging,version FROM battery_log WHERE user_id=? ORDER BY ts", uid))}
 
 
 def notice_text(e: dict, viewer: int | None) -> dict:
@@ -794,7 +805,7 @@ def phone_sync(uid: int) -> dict:
 def phone_messages(uid: int) -> list[dict]:
     """What a phone's command socket gets. Apps before 1.5.1 don't know "force", but they try an update again at once when
     the offer goes away and comes back. Done once per request, or every reconnect would start another download."""
-    msg = phone_sync(uid) | {"type": "sync"}
+    msg = phone_sync(uid) | {"type": "sync", "live": 1}  # live: reports may come over this connection
     ph = db.one("SELECT up_ask,up_told,up_state FROM phones WHERE user_id=?", uid)
     if msg["app"] and msg["app"].get("force") and ph["up_state"] is None and ph["up_told"] != ph["up_ask"]:
         db.run("UPDATE phones SET up_told=up_ask WHERE user_id=?", uid)
@@ -1205,14 +1216,22 @@ def pair(b: Pair, request: Request):
         db.run("DELETE FROM pair_codes WHERE hash=?", h)
         note(request, "ha" if b.kind == "ha" else "phone", c["user_id"], b.label)
         if b.kind == "ha":
-            return {"token": db.new_token("ha", None, b.label or "Home Assistant"), "name": settings.APP_NAME}
-        # One phone per person: a new phone takes over from the old one.
-        for t in db.all("SELECT hash FROM tokens WHERE user_id=? AND kind IN ('device','app')", c["user_id"]):
-            revoke(t["hash"])
-        token = db.new_token("device", c["user_id"], b.label)
-        db.run("INSERT INTO phones(user_id,model,app_version,package) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
-               "model=excluded.model, app_version=excluded.app_version, package=excluded.package, gps=NULL, up_ask=NULL, up_state=NULL, up_note=NULL", c["user_id"], b.label, b.app_version, b.package)
-        u = db.one("SELECT name FROM users WHERE id=?", c["user_id"])
+            token = db.new_token("ha", None, b.label or "Home Assistant")
+        else:
+            # One phone per person: a new phone takes over from the old one.
+            before = db.all("SELECT hash FROM tokens WHERE user_id=? AND kind IN ('device','app')", c["user_id"])
+            for t in before:
+                revoke(t["hash"])
+            token = db.new_token("device", c["user_id"], b.label)
+            db.run("INSERT INTO phones(user_id,model,app_version,package) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+                   "model=excluded.model, app_version=excluded.app_version, package=excluded.package, gps=NULL, up_ask=NULL, up_state=NULL, up_note=NULL", c["user_id"], b.label, b.app_version, b.package)
+            u = db.one("SELECT name FROM users WHERE id=?", c["user_id"])
+    if b.kind == "ha":  # it sees everyone, so whoever runs this server should know
+        tell_admins(f"A Home Assistant was just connected from {client_ip(request)}. It can see everyone. If that wasn't you, disconnect it under Settings, Home Assistant.")
+        return {"token": token, "name": settings.APP_NAME}
+    if before:  # a first phone is no surprise, a second one might be
+        tell_owner(c["user_id"], f"Your place in {settings.APP_NAME} moved to another phone: {b.label or 'unknown'}, from {client_ip(request)}. "
+                                 "The old one is disconnected. If that wasn't you, tell an admin.")
     push_person(c["user_id"])
     return {"token": token, "user_id": c["user_id"], "person": u["name"], "name": settings.APP_NAME} | phone_sync(c["user_id"])
 
@@ -1278,11 +1297,16 @@ class Upload(BaseModel):
     battery: int | None = Field(None, ge=0, le=100)
     charging: bool = False
     gps: str = Field("ok", pattern="^(ok|searching|off|no_permission)$")
+    power: str = Field("", pattern="^(moving|seated|still|asleep|)$")  # how the phone is saving power; missing before 1.11
     app_version: str = Field("", max_length=20)
+
+
+UPLOADS = 240, 60  # a minute, from one phone. Far more than any setting causes; a broken or stolen phone can't keep the server busy
 
 
 @app.post("/api/points")
 def upload(b: Upload, who: Who = Depends(phone)):
+    throttle(f"points:{who.token}", *UPLOADS)
     uid, now, cfg = who.user_id, now_ms(), db.config()
     good = []
     for raw in b.points:
@@ -1325,8 +1349,12 @@ def upload(b: Upload, who: Who = Depends(phone)):
                 low = 0
             elif b.battery <= cfg.low_battery_pct and not low:
                 low = 1
-        db.run("UPDATE phones SET low=?, quiet=0, up_state=?, up_note=?, up_at=? WHERE user_id=?", low,
+        db.run("UPDATE phones SET low=?, quiet=0, power=?, up_state=?, up_note=?, up_at=? WHERE user_id=?", low, b.power,
                b.update and b.update.state, b.update and b.update.note, now, uid)
+        if b.battery is not None:
+            v, was = b.app_version.split(" (")[0], db.one("SELECT level,charging,version FROM battery_log WHERE user_id=? ORDER BY ts DESC LIMIT 1", uid)
+            if was != {"level": b.battery, "charging": int(b.charging), "version": v}:
+                db.run("INSERT OR IGNORE INTO battery_log VALUES(?,?,?,?,?)", uid, now, b.battery, b.charging, v)
         app = apk_info()
         if app and app_code(b.app_version) >= app["code"]:
             db.run("UPDATE phones SET up_ask=NULL WHERE user_id=? AND up_ask IS NOT NULL", uid)
@@ -2213,6 +2241,27 @@ def end_sos(sid: str, who: Who = Depends(person)):
 
 RECHECK_S = 120
 ALIVE_S = 25
+MAX_SOCKETS = 12  # for one sign-in. The oldest makes room, so a page that keeps reconnecting can't pile them up
+
+
+def live_upload(token: str, text: str) -> dict:
+    """The same report as POST /api/points, with the same checks, over the phone's open connection."""
+    n = 0
+    try:
+        m = json.loads(text)
+        n = int(m["n"])
+        who = resolve(token)  # every time: a phone may have been disconnected since
+        if not who or who.kind != "device":
+            raise HTTPException(401, "Sign in to continue")
+        return {"type": "points", "n": n, "code": 200, "reply": upload(Upload(**m["body"]), who)}
+    except HTTPException as e:
+        code, detail = e.status_code, e.detail
+    except (ValueError, KeyError, TypeError, RecursionError):
+        code, detail = 422, "That wasn't accepted"
+    except Exception:
+        log.exception("A report over a live connection failed")
+        code, detail = 500, "The server had a problem with that report"
+    return {"type": "points", "n": n, "code": code, "detail": detail}
 
 
 @app.websocket("/api/ws")
@@ -2229,7 +2278,9 @@ async def ws(sock: WebSocket):
     c = Client(who.user_id, who.kind, who.token, view)
     if not view:  # a phone has one of these; an older one is a connection it lost without us hearing about it
         for old in [o for o in hub.clients if o.token == who.token and not o.view]:
-            old.queue.put_nowait(None) if not old.queue.full() else hub.clients.discard(old)
+            old.end()
+    for old in sorted((o for o in hub.clients if o.token == who.token and o.view), key=lambda o: o.since)[:-MAX_SOCKETS + 1 or None] if view else []:
+        old.end()
     hub.clients.add(c)
 
     async def pump():
@@ -2253,7 +2304,7 @@ async def ws(sock: WebSocket):
             # Phones only need commands; positions would just wake their radio.
             if view and msg["type"] in ("ping", "ping_stop", "notice", "update"):
                 continue  # the phone's command socket handles ringing
-            if not view and msg["type"] not in ("ping", "ping_stop", "sos", "state", "notice", "update", "message", "alive", "suggest"):
+            if not view and msg["type"] not in ("points", "ping", "ping_stop", "sos", "state", "notice", "update", "message", "alive", "suggest"):
                 continue
             if not view and msg["type"] in ("state", "update", "suggest"):
                 for m in await asyncio.to_thread(phone_messages, who.user_id):
@@ -2265,7 +2316,12 @@ async def ws(sock: WebSocket):
 
     async def drain():
         while (m := await sock.receive())["type"] != "websocket.disconnect":
-            if not view and "alive" in (m.get("text") or "") and c.queue.empty():
+            text = m.get("text") or ""
+            if view or c.queue.full():
+                continue
+            if text.startswith('{"type":"points"'):  # a report, answered here instead of over a connection of its own
+                c.queue.put_nowait(await asyncio.to_thread(live_upload, token, text))
+            elif "alive" in text and c.queue.empty():
                 c.queue.put_nowait({"type": "alive"})  # a phone asks if we're still there
 
     tasks = [asyncio.create_task(pump()), asyncio.create_task(drain())]

@@ -40,6 +40,8 @@ class Config(BaseModel):
     # Used once a phone has stayed put for stationary_after_s. Equal to the interval = never slow down.
     stationary_interval_s: int = Field(15, ge=5, le=3600)
     stationary_after_s: int = Field(300, ge=60, le=3600)
+    # A phone lying still says so this often. Moving it brings back the interval above. At most a minute, or proxies hang up.
+    rest_interval_s: int = Field(60, ge=15, le=60)
     sos_interval_s: int = Field(5, ge=5, le=60)
     max_accuracy_m: int = Field(100, ge=10, le=2000)
     stay_radius_m: int = Field(75, ge=25, le=500)

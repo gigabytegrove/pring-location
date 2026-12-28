@@ -752,7 +752,7 @@ function drawFeed() {
   }
   const top = box.scrollTop;
   box.replaceChildren(h('h1.pagetitle', {}, 'Activity'), ...(out.length ? out : [h('.empty', {}, icon('list'), h('h2', {}, 'Nothing yet'), h('p.soft', {}, 'Arrivals, check-ins, trips and phone alerts show up here.'))]),
-    S.more && h('button', { onclick: run(async () => { const m = await api(`activity?before=${S.feed.at(-1).ts}`); S.more = m.length >= 60; S.feed.push(...m); drawFeed(); }) }, 'Show older'));
+    ...(S.more ? [h('button', { onclick: run(async () => { const m = await api(`activity?before=${S.feed.at(-1).ts}`); S.more = m.length >= 60; S.feed.push(...m); drawFeed(); }) }, 'Show older')] : []));
   box.scrollTop = top;
 }
 async function placeAlerts(place) {
@@ -1029,6 +1029,12 @@ function deviceStatus(d) {
   if (!d.reports) return ['.warn', 'Update requested. This older app version can\'t say how it\'s going. It needs the app closed, Wi-Fi, and "Update by itself" allowed in its permissions.'];
   return d.state_at < d.asked ? ['.warn', 'Update requested. Waiting for the phone to answer.'] : [d.state === 'failed' ? '.err' : '.warn', updateText(d.state, d.note)];
 }
+/* What the phone is doing to save power, and what it used up with each version of the app. Everything on the phone counts, not only Pring. */
+const POWER = { moving: 'On the move, GPS on', seated: 'In one spot, GPS off', still: 'Lying still, GPS off', asleep: 'Lying still, asleep between reports' };
+function batteryUse(d) {
+  if (!d.use?.length) return 'Not known yet. It takes a few hours without the charger.';
+  return d.use.slice(0, 3).map((u, i) => `${u.per_hour}% an hour ${u.version ? `with ${u.version}` : 'before 1.11'}${i ? '' : ` (${u.hours} h measured)`}`).join(', ');
+}
 /* One person's phone. Stays current while it is open. */
 async function openDevice(u) {
   const box = h('.pair.devicebox'); box.uid = u.id;
@@ -1036,7 +1042,7 @@ async function openDevice(u) {
     const [look, text] = deviceStatus(d), build = (name, code) => name ? `${name}, build ${code}` : 'Unknown';
     const url = `${S.config.public_url || origin()}/download/pring.apk`;
     box.replaceChildren(h('h1', {}, `${u.name}'s phone`),
-      h('dl.codes.status', {}, ...[['Phone', d.model || 'Unknown'], ['App', build(d.version, d.code)], ['Newest', d.latest ? build(d.latest, d.latest_code) : 'Not built yet'], ['Last heard from', d.last_seen ? ago(d.last_seen) : 'Never'], ['Battery', d.battery == null ? 'Unknown' : `${d.battery}%${d.charging ? ', charging' : ''}`]].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
+      h('dl.codes.status', {}, ...[['Phone', d.model || 'Unknown'], ['App', build(d.version, d.code)], ['Newest', d.latest ? build(d.latest, d.latest_code) : 'Not built yet'], ['Last heard from', d.last_seen ? ago(d.last_seen) : 'Never'], ['Battery', d.battery == null ? 'Unknown' : `${d.battery}%${d.charging ? ', charging' : ''}`], ['Battery use', batteryUse(d)], ...(POWER[d.power] ? [['Right now', POWER[d.power]]] : [])].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
       h('p' + look, { role: 'status' }, text),
       ...(d.behind && !d.moved && d.asked && (!d.reports || d.state === 'failed') ? [h('p.soft', {}, "Still on the old version after a few minutes? Open this address in the phone's browser and install the app over the old one. Don't uninstall it first."), h('p', {}, h('code', {}, url))] : []),
       h('.row', {}, h('button', { onclick: () => dlg.close() }, 'Close'), d.moved && h('button.primary', { onclick: run(() => connectPhone(who(u.id) || u, true, `Move ${u.name}'s phone`)) }, 'Move to the new app'), d.behind && !d.moved && h('button.primary', { onclick: run(async () => { draw(await api(`people/${u.id}/phone/update`, 'POST')); toast('Update requested'); }) }, d.asked ? 'Try again now' : 'Force update')));
@@ -1047,7 +1053,8 @@ async function openDevice(u) {
 }
 const FIELDS = [
   ['ping_interval_s', 'Send location every', 'seconds', 5, 3600, 'Applies to every phone within moments. Shorter is more exact and uses more battery.'],
-  ['stationary_interval_s', 'When staying put, send every', 'seconds', 5, 3600, 'Set higher than the line above, such as 60, to save battery.'],
+  ['rest_interval_s', 'When lying still, check in every', 'seconds', 15, 60, 'For a phone on a table or a nightstand. It lets the phone sleep in between. Picking it up or leaving brings back the interval above.'],
+  ['stationary_interval_s', 'When staying put, send every', 'seconds', 5, 3600, 'For a phone that is in use or in a pocket, but in one spot. Set higher than the first line to save more battery.'],
   ['stationary_after_s', 'Count as staying put after', 'seconds', 60, 3600],
   ['sos_interval_s', 'During a call for help, send every', 'seconds', 5, 60],
   ['max_accuracy_m', 'Ignore locations less exact than', 'meters', 10, 2000],

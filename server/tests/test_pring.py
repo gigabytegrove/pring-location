@@ -1384,3 +1384,108 @@ def test_home_assistant_may_show_pring(c):
     assert c.get("/api/people/1/told", headers=ha).status_code == 200
     c.delete("/api/ha/connections/" + c.get("/api/ha/connections").json()[0]["id"])
     assert "frame-ancestors 'none'" in csp()
+
+
+# ---------------------------------------------------------------- battery and resilience
+
+def test_reports_over_the_open_connection(c, monkeypatch):
+    phone = connect(c, 1)
+    now = int(time.time() * 1000)
+    body = {"points": [{"ts": now - 1000, "lat": 40, "lon": -75, "acc": 5}], "battery": 70, "power": "asleep", "app_version": "1.11.0 (5)"}
+    with socket(c, phone) as ws:
+        assert ws.receive_json()["live"] == 1
+
+        def ask(m):
+            ws.send_text(json.dumps({"type": "points", "n": 7, "body": m}, separators=(",", ":")) if isinstance(m, dict) else m)
+            while (r := ws.receive_json())["type"] != "points":
+                pass
+            return r
+        r = ask(body)
+        assert r["n"] == 7 and r["code"] == 200 and r["reply"]["config"]["rest_interval_s"] == 60 and "sos" in r["reply"]
+        ask(body)  # the same one again changes nothing
+        assert main.db.one("SELECT COUNT(*) AS n FROM points")["n"] == 1
+        d = c.get("/api/people/1/phone").json()
+        assert d["power"] == "asleep" and d["version"] == "1.11.0"
+        # Whatever else comes in is answered, and the connection survives it.
+        for bad in ({"points": "x"}, {}, body | {"gps": "?"}, '{"type":"points","n":1', '{"type":"points","n":"x","body":[]}', '{"type":"points"' + "[" * 30000):
+            assert ask(bad)["code"] == 422
+        monkeypatch.setattr(main, "UPLOADS", (1, 60))
+        assert ask(body)["code"] == 429
+        main.attempts.clear()
+        main.db.run("DELETE FROM tokens WHERE kind='device'")
+        assert ask(body)["code"] == 401  # disconnected in the meantime
+    # Only a phone's own connection takes them.
+    with socket(c, {"Origin": "http://testserver"}) as ws:
+        ws.receive_json()
+        ws.send_text(json.dumps({"type": "points", "n": 1, "body": body}, separators=(",", ":")))
+        assert c.post("/api/points", json=body).status_code == 403
+    assert main.db.one("SELECT COUNT(*) AS n FROM points")["n"] == 1
+
+
+def test_one_phone_cannot_keep_the_server_busy(c, monkeypatch):
+    phone = connect(c, 1)
+    codes = [c.post("/api/points", json={"points": []}, headers=phone).status_code for _ in range(main.UPLOADS[0] + 1)]
+    assert set(codes[:-1]) == {200} and codes[-1] == 429
+    monkeypatch.setattr(main, "MAX_SOCKETS", 2)
+    from starlette.websockets import WebSocketDisconnect
+    me = {"Origin": "http://testserver"}
+    with socket(c, me) as a, socket(c, me) as b:
+        a.receive_json(), b.receive_json()
+        with socket(c, me) as third:
+            assert third.receive_json()["type"] == "state"
+            with pytest.raises(WebSocketDisconnect):  # the oldest makes room
+                while True:
+                    a.receive_json()
+
+
+def test_battery_use():
+    from app.power import usage
+    h = 3_600_000
+    row = lambda t, level, charging=0, v="1.10.0": {"ts": int(t * h), "level": level, "charging": charging, "version": v}
+    rows = [row(0, 90), row(1, 86), row(2, 82), row(3, 78), row(3.5, 78, 1), row(5, 100, 1), row(6, 100), row(6.5, 99, 0, "1.11.0"), row(8.5, 98, 0, "1.11.0"), row(10.5, 97, 0, "1.11.0"), row(40, 20, 0, "1.11.0")]
+    new, old = usage(rows)
+    assert (new["version"], new["per_hour"], new["hours"]) == ("1.11.0", 0.5, 4)  # the day it was off isn't counted
+    assert old["version"] == "1.10.0" and 3.3 < old["per_hour"] < 3.6
+    assert usage([]) == [] == usage(rows[:2])
+
+
+def test_battery_use_from_before(tmp_path):
+    d = DB(tmp_path / "x.db")
+    d.run("INSERT INTO users(id,name,admin,color,created) VALUES(1,'Alex',1,'#1769C7',1)")
+    for i in range(600):
+        d.run("INSERT INTO points(user_id,ts,lat,lon,battery) VALUES(1,?,40,-75,?)", i * 60_000, 90 - i // 20)
+    d.run("DELETE FROM kv WHERE key='battery_log'")
+    d.c.close()
+    d = DB(tmp_path / "x.db")
+    from app.power import usage
+    assert usage(d.all("SELECT * FROM battery_log ORDER BY ts"))[0] | {"last": 0} == {"version": "", "per_hour": 3.0, "hours": 9, "last": 0}
+
+
+def test_a_damaged_database_does_not_push_out_good_backups(c, monkeypatch):
+    from app import backup
+    good = backup.make(3)
+    real = backup.sqlite3.connect
+
+    class Broken:
+        def __init__(self, x): self.x = x
+        def __getattr__(self, n): return getattr(self.x, n)
+        def __enter__(self): return self.x.__enter__()
+        def __exit__(self, *a): return self.x.__exit__(*a)
+        def execute(self, q, *a): return self.x.execute("SELECT 'row 3 missing'") if "quick_check" in q else self.x.execute(q, *a)
+        def backup(self, to, **k): return self.x.backup(to.x, **k)
+    monkeypatch.setattr(backup.sqlite3, "connect", lambda p: Broken(real(p)))
+    monkeypatch.setattr(main.time, "localtime", lambda *a: time.struct_time((2026, 1, 1, 3, 0, 0, 3, 1, 0)))
+    main.minute()
+    assert [b["name"] for b in backup.listing()] == [good] and not (settings.DATA_DIR / "backup.tmp").exists()
+    assert "backup failed" in c.get("/api/messages").json()[-1]["text"]
+
+
+def test_new_connections_are_announced(c):
+    said = lambda: [m["text"] for m in c.get("/api/messages").json()]
+    connect(c, 1)
+    assert said() == []  # a first phone is no surprise
+    connect(c, 1)
+    assert "moved to another phone" in said()[-1]
+    code = c.post("/api/ha/pair-code", json={"origin": "https://x.test"}).json()["code"]
+    assert c.post("/api/pair", json={"code": code, "kind": "ha"}).json().keys() == {"token", "name"}
+    assert "Home Assistant was just connected" in said()[-1]

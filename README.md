@@ -325,17 +325,11 @@ Also keep a copy of `signing/` (the app's signing key), which is not in the back
 ## Tests
 
 ```sh
-# Server
-docker build -t pring:local server && docker run --rm -v "$PWD/server/tests:/srv/tests:ro" pring:local \
-  sh -c "pip install -q pytest && python -m pytest -q -p no:cacheprovider tests"
-# Android app: tests and lint
-docker compose run --rm --build apk test
-# Home Assistant integration
-docker run --rm -v "$PWD:/w" -w /w python:3.13 \
-  sh -c "pip install -q pytest-homeassistant-custom-component home-assistant-frontend && python -m pytest -q -c tests/ha/pytest.ini tests/ha"
+tools/check.sh            # everything: server, Android app, Home Assistant, known vulnerabilities
+tools/check.sh server     # or just one: server, android, ha, audit
 ```
 
-These run on GitHub for every change, together with a search for security mistakes and known vulnerabilities.
+It needs only Docker, runs on your own machine, and doesn't touch the running server.
 
 ## Security
 

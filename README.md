@@ -17,6 +17,10 @@
 </p>
 <!-- GIGABYTE GROVE REPOSITORY BADGES END -->
 
+[![Join the Gigabyte Grove Discord](https://img.shields.io/badge/Discord-Join%20Our%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/6Nvbc5cjtj)
+
+**Join the Gigabyte Grove community.** Join our [official Discord community](https://discord.gg/6Nvbc5cjtj) to get faster help, connect with other users and developers, suggest features, test upcoming releases, and contribute to the development and continued support of this project.
+
 <p align="center"><strong>Family location sharing on your own server.</strong></p>
 
 Self-hosted family location sharing: a Docker server with a web map, an Android app, and a Home Assistant integration. Locations go from your phones to your server. The one exception is looking up the street address of unnamed stops, which you can turn off.
@@ -342,9 +346,3 @@ Found a problem? [Report it privately](https://github.com/gigabytegrove/pring-lo
 ## Third-party parts
 
 Leaflet (BSD-2-Clause), apksig (Apache-2.0), Fluent Emoji (MIT), Phosphor Icons (MIT) and the Fredoka and Nunito typefaces (SIL Open Font License) are included; their licenses are next to the files. Map data © OpenStreetMap contributors.
-
-## Join the Gigabyte Grove Community
-
-[![Join the Gigabyte Grove Discord](https://img.shields.io/badge/Discord-Join%20Our%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/6Nvbc5cjtj)
-
-Join our [official Discord community](https://discord.gg/6Nvbc5cjtj) to get faster help, connect with other users and developers, suggest features, test upcoming releases, and contribute to the development and continued support of this project.

@@ -99,6 +99,7 @@ class MainActivity : Screen() {
     private fun handle(i: Intent) {
         i.getStringExtra("ping")?.let { Notify.pingDone(it); Engine.answerPing(it); i.removeExtra("ping") }
         i.getStringExtra("open")?.let { opening = it; i.removeExtra("open") }
+        if (i.hasExtra("message_sender")) { opening = org.json.JSONArray().put("messages").put(i.getIntExtra("message_sender", 0)); i.removeExtra("message_sender") }
         if (i.hasExtra("person")) { opening = org.json.JSONArray().put("person").put(i.getIntExtra("person", 0)); i.removeExtra("person") }
         if (i.hasExtra("suggest")) { val g = i.getLongExtra("suggest", 0); Notify.suggestDone(g); opening = org.json.JSONArray().put("suggest").put(g); i.removeExtra("suggest") }
         go()

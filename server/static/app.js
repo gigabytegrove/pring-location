@@ -494,10 +494,11 @@ function offForm(p) {
 function drawBadge() { document.querySelectorAll('.tabsbar [data-v=messages]').forEach(b => { b.dataset.n = S.unread > 99 ? '99+' : S.unread || ''; b.setAttribute('aria-label', S.unread ? `Messages, ${S.unread} new` : 'Messages'); }); }
 async function messagesView(box) {
   if ($('.chat', box)) return drawThread();
-  const friend = S.role === 'friend', to = h('select', { name: 'to', 'aria-label': 'Send to' }, !friend && h('option', { value: '' }, 'Everyone in the family'), S.people.filter(p => p.id !== S.me.id).map(p => h('option', { value: p.id }, p.name)));
-  if (S.writeTo) { to.value = S.writeTo; S.writeTo = null; }
+  const friend = S.role === 'friend', to = h('select', { name: 'to', 'aria-label': 'Send to' }, h('option', { value: '', disabled: true, selected: true }, 'Choose recipient'), !friend && h('option', { value: 'all' }, 'Everyone in the family'), S.people.filter(p => p.id !== S.me.id).map(p => h('option', { value: p.id }, p.name)));
+  if (S.writeTo) { to.value = String(S.writeTo); S.writeTo = null; }
+  if (!to.value) to.value = '';
   const text = h('input', { name: 'text', maxLength: 500, autocomplete: 'off', placeholder: 'Message', 'aria-label': 'Message', enterKeyHint: 'send' });
-  const send = async t => { const m = await api('messages', 'POST', { text: t, to: to.value ? +to.value : null }); if (S.messages && !S.messages.some(x => x.id === m.id)) S.messages.push(m); drawThread(true); };
+  const send = async t => { const target = to.value; if (!target || (target !== 'all' && !S.people.some(p => String(p.id) === target && p.id !== S.me.id)) || (target === 'all' && friend)) throw new Error('Choose a recipient first'); const m = await api('messages', 'POST', { text: t, to: target === 'all' ? null : Number(target) }); if (S.messages && !S.messages.some(x => x.id === m.id)) S.messages.push(m); drawThread(true); };
   box.replaceChildren(h('.chat', {}, h('.thread', { role: 'log', 'aria-label': 'Messages' }, h('p.soft', {}, 'Loading…')), h('form.compose', { onsubmit: run(async e => { e.preventDefault(); const t = text.value.trim(); if (!t) return; await send(t); text.value = ''; }) },
     h('.chips', {}, (S.config.quick_messages || []).map(t => h('button.chip', { type: 'button', onclick: run(() => send(t)) }, t))), to, h('.searchbox', {}, text, h('button.primary', { type: 'submit', 'aria-label': 'Send' }, icon('send'))))));
   if (!S.messages) { try { S.messages = [...await api('messages')]; S.older = S.messages.length >= 60; } catch (x) { return $('.thread')?.replaceChildren(h('p.soft', {}, x.message)); } }
@@ -510,7 +511,7 @@ function drawThread(down) {
     const mine = m.from_user === S.me.id, p = who(m.from_user), d = new Date(m.ts).toDateString();
     if (d !== day) { day = d; out.push(h('h2.dayhead', {}, d === new Date(now()).toDateString() ? 'Today' : new Date(m.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))); }
     const seen = m.read.map(i => who(i)?.name).filter(Boolean), sent = m.to_user == null ? 'to everyone' : `to ${mine ? who(m.to_user)?.name || 'someone' : 'you'}`;
-    out.push(h('.msg' + (mine ? '.mine' : ''), {}, !mine && (p ? avatar(p, '.tiny') : h('.dot.tiny.place', {}, placeIcon('home'))), h('.bubble', {}, h('small', {}, mine ? `You ${sent}` : `${m.from_name} ${sent}`), h('p', {}, m.text), h('small', {}, clock(m.ts) + (mine && seen.length ? `, seen${m.to_user == null ? ` by ${seen.join(', ')}` : ''}` : '')))));
+    out.push(h('.msg' + (mine ? '.mine' : ''), {}, !mine && (p ? avatar(p, '.tiny') : h('.dot.tiny.place', {}, placeIcon('home'))), h('.bubble', {}, h('small', {}, mine ? `You ${sent}` : `${m.from_name} ${sent}`), h('p', {}, m.text), !mine && m.from_user != null && p && h('button.chip', { type: 'button', onclick: () => { const to = $('.compose select[name=to]'); if (!to) return; to.value = String(m.from_user); if (!to.value) { toast('Recipient is unavailable'); return; } $('.compose input[name=text]')?.focus(); } }, 'Reply privately'), h('small', {}, clock(m.ts) + (mine && seen.length ? `, seen${m.to_user == null ? ` by ${seen.join(', ')}` : ''}` : '')))));
   }
   box.replaceChildren(S.older ? h('button', { onclick: run(async () => { const l = await api(`messages?before=${S.messages[0].id}`); S.older = l.length >= 60; S.messages.unshift(...l); drawThread(); }) }, 'Show older') : '', ...(out.length ? out : [h('.empty', {}, icon('chat'), h('h2', {}, 'No messages yet'), h('p.soft', {}, 'Send a quick note to everyone or to one person.'))]));
   if (stuck) box.scrollTop = box.scrollHeight;

@@ -19,7 +19,7 @@ import kotlin.concurrent.thread
 
 /**
  * Keeps this app current from the person's own server. New screens go into use by themselves, see Ui.kt. Only a change to the app
- * underneath goes through Android's installer, which is silent on Android 12 and newer and takes one tap before that.
+ * underneath goes through Android's installer, which may be silent on eligible Android 12 and newer devices.
  */
 object Updater {
     private const val TAG = "PringUpdate"
@@ -46,14 +46,21 @@ object Updater {
             Engine.ctx.cacheDir.listFiles { f -> f.name.startsWith("update") && f.name != "update-$code.apk" }?.forEach { it.delete() }
         }
         val ask = waiting?.optLong("force") ?: 0L
-        if (ask != 0L && ask != s.updateAsk) { s.updateAsk = ask; again(); if (fetched() && !Access.install(Engine.ctx)) Notify.allowUpdates() }
+        if (ask != 0L && ask != s.updateAsk) { s.updateAsk = ask; again(); if (fetched() && !policyBlocked() && !Access.install(Engine.ctx)) Notify.allowUpdates() }
     }
     private fun again() { Engine.store.apply { updateTries = 0; updateTried = 0; updateEnd = "" } }
 
     private fun emergency() = Engine.store.sosId != null || Engine.alerts.isNotEmpty() || Crash.until != 0L
     private fun off() = !forced && !Engine.store.config.optBoolean("auto_update", true)
     /** What keeps Android's installer waiting, or null. A call for help always comes first. */
+    fun policyBlocked(): Boolean {
+        val u = Engine.ctx.getSystemService(android.os.UserManager::class.java)
+        return u.hasUserRestriction(android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) ||
+            u.hasUserRestriction(android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY) ||
+            u.hasUserRestriction(android.os.UserManager.DISALLOW_INSTALL_APPS)
+    }
     private fun blocker(): String? = when {
+        policyBlocked() -> "policy"
         !Access.install(Engine.ctx) -> "permission"
         emergency() -> "sos"; off() -> "off"; !forced && Engine.visible > 0 -> "open"; else -> null
     }
@@ -61,7 +68,7 @@ object Updater {
     /** Downloading, and changing the screens, disturbs nobody. Installing has to pick its moment. Neither goes on over and over after a failure. */
     fun ready(now: Long): Boolean {
         val s = Engine.store
-        return waiting != null && (if (fetched()) blocker() == null else !emergency() && !off()) &&
+        return waiting != null && s.updateEnd != "confirm" && (if (fetched()) blocker() == null else !emergency() && !off()) &&
             now - s.updateTried > (if (s.updateTries == 0) 0 else if (s.updateTries < 5) HOUR else 24 * HOUR)
     }
 
@@ -69,7 +76,7 @@ object Updater {
     fun report(): JSONObject {
         val end = Engine.store.updateEnd
         val why = if (waiting == null) "current" else stage ?: (if (fetched()) blocker() else if (off()) "off" else null).let { b ->
-            if (b == "permission" || b == "sos" || end.isEmpty()) b ?: "soon" else end.substringBefore(':') }
+            if (b == "permission" || b == "policy" || b == "sos" || end.isEmpty()) b ?: "soon" else end.substringBefore(':') }
         return JSONObject().put("state", why).put("note", if (why == "failed") end.substringAfter(':').take(300) else "")
     }
 
@@ -101,6 +108,7 @@ object Updater {
         if (Ui.build >= code) { f.delete(); waiting = null; again(); at(null); return } // the app underneath is the same: done
         when (blocker()) {
             null -> install(f, code)
+            "policy" -> { again(); at(null) }
             "permission" -> { again(); at(null); Notify.allowUpdates() }
             else -> { again(); at(null) } // goes on by itself once it can
         }
@@ -127,6 +135,7 @@ object Updater {
 
     private fun install(f: File, code: Int) {
         val c = Engine.ctx
+        if (!Ui.trusted(c, f)) { f.delete(); throw IOException("It was signed with a different key") }
         val info = c.packageManager.getPackageArchiveInfo(f.path, 0)
         @Suppress("DEPRECATION")
         if (info?.packageName != c.packageName || info.versionCode != code) { f.delete(); throw IOException("That isn't a newer build of this app") }
@@ -136,6 +145,7 @@ object Updater {
         val p = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(c.packageName); setSize(f.length())
             if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            if (Build.VERSION.SDK_INT >= 33) setPackageSource(PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
         }
         pi.openSession(pi.createSession(p)).use { s ->
             s.openWrite("pring", 0, f.length()).use { out -> f.inputStream().use { it.copyTo(out) }; s.fsync(out) }

@@ -50,6 +50,7 @@ object Engine {
     @Volatile var power = ""
     /** How many of this app's screens are showing. */
     @Volatile var visible = 0
+    @Volatile var activeConversation: String? = null
 
     fun init(c: Context) {
         ctx = c.applicationContext
@@ -215,7 +216,7 @@ object Engine {
     private val heard = LinkedHashSet<Long>()
     private fun messages(list: JSONArray) {
         val ids = JSONArray()
-        list.each { m -> val id = m.getLong("id"); if (heard.add(id)) { ids.put(id); if (visible == 0) Notify.message(m) } } // an open app shows it by itself
+        list.each { m -> val id = m.getLong("id"); if (heard.add(id)) { ids.put(id); if (activeConversation != (if (m.isNull("to_user")) "all" else m.optString("from_user"))) Notify.message(m) } } // an open app shows it by itself
         while (heard.size > 300) heard.remove(heard.first())
         if (ids.length() > 0) try { Net.post(store.server!!, store.token, "messages/seen", JSONObject().put("ids", ids)) }
         catch (e: IOException) { Log.w(TAG, "Message receipt not sent: ${e.message}") }

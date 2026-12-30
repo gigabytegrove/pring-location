@@ -182,11 +182,11 @@ function receive(m) {
     const back = !S.live || S.redo; S.redo = false;
     const first = !S.people.length;
     Object.assign(S, { people: m.people, places: m.places, sos: m.sos, config: m.config, role: m.role || 'family', mayAdmin: !!m.may_admin, grown: m.grown !== false, unread: m.unread || 0, live: !m.saved });
-    drawBadge(); if (back) S.messages = null;
+    drawBadge(); if (back) S.messagesStale = true;
     if (m.saved) { S.asOf = m.now; S.redo = true; } else S.skew = m.now - Date.now();
     if (back && !m.saved) tiles?.redraw();
     retry = 1000;
-    if (S.sel && !who(S.sel)) go('people');
+    if (S.view === 'person' && S.sel && !who(S.sel)) go('people');
     drawPlaces(); drawAlerts();
     if (first) fitAll();
     if (['people', 'places', 'person', 'messages'].includes(S.view)) drawPanel();
@@ -213,7 +213,7 @@ function receive(m) {
   } else if (m.type === 'suggest') { loadSuggestions();
   } else if (m.type === 'message') {
     S.unread = m.unread; drawBadge();
-    if (S.messages) { const i = S.messages.findIndex(x => x.id === m.message.id); if (i < 0) S.messages.push(m.message); else S.messages[i] = m.message; }
+    mergeMessages([m.message]);
     if (S.view === 'messages') drawThread(); else if (m.message.from_user !== S.me.id && !m.message.read.includes(S.me.id) && now() - m.message.ts < 60000) toast(`${m.message.from_name}: ${m.message.text}`);
   } else if (m.type === 'event') {
     if (S.view === 'activity' && S.feed) { S.feed.unshift(m.event); drawFeed(); }
@@ -335,6 +335,7 @@ function go(view, id = null) {
   if (view === 'settings') { S.section = id; id = null; }
   clearTimeout(histTimer); // or it would soon ask for the history of nobody
   whoPopup?.remove();
+  if (view === 'messages') S.chatTarget = id == null ? (S.role === 'friend' ? null : 'all') : String(id);
   S.view = view; S.sel = id; S.hist = null; S.scrub = null; win = null; stopDraft();
   trail.clearLayers(); ghost?.remove(); ghost = null;
   $('.shell').className = 'shell v-' + view;
@@ -492,30 +493,75 @@ function offForm(p) {
 
 /* ---- messages ---- */
 function drawBadge() { document.querySelectorAll('.tabsbar [data-v=messages]').forEach(b => { b.dataset.n = S.unread > 99 ? '99+' : S.unread || ''; b.setAttribute('aria-label', S.unread ? `Messages, ${S.unread} new` : 'Messages'); }); }
+function mergeMessages(rows) {
+  const byId = new Map((S.messages || []).map(m => [m.id, m]));
+  for (const m of rows) {
+    const old = byId.get(m.id);
+    byId.set(m.id, old ? { ...m, read: [...new Set([...old.read, ...m.read])] } : m);
+  }
+  S.messages = [...byId.values()].sort((a, b) => a.id - b.id);
+}
+function inConversation(m) {
+  if (S.chatTarget === 'all') return m.to_user == null;
+  if (!S.chatTarget || m.to_user == null) return false;
+  return m.from_user === S.me.id ? String(m.to_user) === S.chatTarget :
+    m.to_user === S.me.id && String(m.from_user) === S.chatTarget;
+}
+function openConversation(id) {
+  S.chatTarget = id;
+  messagesView($('.scroll'));
+  $('.compose input[name=text]')?.focus();
+}
 async function messagesView(box) {
-  if ($('.chat', box)) return drawThread();
-  const friend = S.role === 'friend', to = h('select', { name: 'to', 'aria-label': 'Send to' }, h('option', { value: '', disabled: true, selected: true }, 'Choose recipient'), !friend && h('option', { value: 'all' }, 'Everyone in the family'), S.people.filter(p => p.id !== S.me.id).map(p => h('option', { value: p.id }, p.name)));
-  if (S.writeTo) { to.value = String(S.writeTo); S.writeTo = null; }
-  if (!to.value) to.value = '';
-  const text = h('input', { name: 'text', maxLength: 500, autocomplete: 'off', placeholder: 'Message', 'aria-label': 'Message', enterKeyHint: 'send' });
-  const send = async t => { const target = to.value; if (!target || (target !== 'all' && !S.people.some(p => String(p.id) === target && p.id !== S.me.id)) || (target === 'all' && friend)) throw new Error('Choose a recipient first'); const m = await api('messages', 'POST', { text: t, to: target === 'all' ? null : Number(target) }); if (S.messages && !S.messages.some(x => x.id === m.id)) S.messages.push(m); drawThread(true); };
-  box.replaceChildren(h('.chat', {}, h('.thread', { role: 'log', 'aria-label': 'Messages' }, h('p.soft', {}, 'Loading…')), h('form.compose', { onsubmit: run(async e => { e.preventDefault(); const t = text.value.trim(); if (!t) return; await send(t); text.value = ''; }) },
-    h('.chips', {}, (S.config.quick_messages || []).map(t => h('button.chip', { type: 'button', onclick: run(() => send(t)) }, t))), to, h('.searchbox', {}, text, h('button.primary', { type: 'submit', 'aria-label': 'Send' }, icon('send'))))));
-  if (!S.messages) { try { S.messages = [...await api('messages')]; S.older = S.messages.length >= 60; } catch (x) { return $('.thread')?.replaceChildren(h('p.soft', {}, x.message)); } }
+  const target = S.chatTarget, friend = S.role === 'friend';
+  if (!$('.chat', box) || box.chatTarget !== target) {
+    box.chatTarget = target;
+    const peer = S.people.find(p => String(p.id) === target && p.id !== S.me.id);
+    const valid = target === 'all' ? !friend : !!peer;
+    const picker = h('select', { 'aria-label': 'Open conversation', onchange: e => openConversation(e.target.value || null) },
+      h('option', { value: '', disabled: true }, 'Choose conversation'),
+      !friend && h('option', { value: 'all' }, 'Family chat'),
+      S.people.filter(p => p.id !== S.me.id).map(p => h('option', { value: String(p.id) }, p.name)));
+    picker.value = target || '';
+    const text = h('input', { name: 'text', maxLength: 500, autocomplete: 'off', placeholder: 'Message', 'aria-label': 'Message', enterKeyHint: 'send', disabled: !valid });
+    const submit = h('button.primary', { type: 'submit', 'aria-label': 'Send', disabled: !valid }, icon('send'));
+    let sending = false;
+    const send = async t => {
+      if (sending || !t) return;
+      if (!valid || S.chatTarget !== target || (target !== 'all' && !S.people.some(p => String(p.id) === target && p.id !== S.me.id))) throw new Error('Recipient is unavailable');
+      sending = true; submit.disabled = true; text.disabled = true;
+      try {
+        const m = await api('messages', 'POST', { text: t, to: target === 'all' ? null : Number(target) });
+        mergeMessages([m]); if (S.view === 'messages') drawThread(true);
+        if (text.value.trim() === t) text.value = '';
+      } finally { sending = false; submit.disabled = !valid; text.disabled = !valid; }
+    };
+    box.replaceChildren(h('.chat', {}, picker, h('h2', {}, target === 'all' ? 'Family chat' : peer ? 'Direct message · ' + peer.name : 'Choose a conversation'),
+      h('.thread', { role: 'log', 'aria-label': 'Messages' }, h('p.soft', {}, 'Loading…')),
+      h('form.compose', { onsubmit: run(async e => { e.preventDefault(); await send(text.value.trim()); }) },
+        h('.chips', {}, (S.config.quick_messages || []).map(t => h('button.chip', { type: 'button', disabled: !valid, onclick: run(() => send(t)) }, t))),
+        h('.searchbox', {}, text, submit))));
+  }
+  if (!S.messagesLoaded || S.messagesStale) {
+    if (!S.messagesLoading) {
+      S.messagesLoading = api('messages').then(rows => { mergeMessages(rows); S.older = rows.length >= 60; S.messagesLoaded = true; S.messagesStale = false; }).finally(() => { S.messagesLoading = null; });
+    }
+    try { await S.messagesLoading; } catch (x) { if (S.view === 'messages') $('.thread')?.replaceChildren(h('p.soft', {}, x.message)); return; }
+  }
   if (S.view === 'messages') drawThread(true);
 }
 function drawThread(down) {
   const box = $('.thread'); if (!box || !S.messages) return;
   const stuck = down || box.scrollHeight - box.scrollTop - box.clientHeight < 60, out = []; let day = '';
-  for (const m of S.messages) {
+  for (const m of S.messages.filter(inConversation)) {
     const mine = m.from_user === S.me.id, p = who(m.from_user), d = new Date(m.ts).toDateString();
     if (d !== day) { day = d; out.push(h('h2.dayhead', {}, d === new Date(now()).toDateString() ? 'Today' : new Date(m.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))); }
     const seen = m.read.map(i => who(i)?.name).filter(Boolean), sent = m.to_user == null ? 'to everyone' : `to ${mine ? who(m.to_user)?.name || 'someone' : 'you'}`;
-    out.push(h('.msg' + (mine ? '.mine' : ''), {}, !mine && (p ? avatar(p, '.tiny') : h('.dot.tiny.place', {}, placeIcon('home'))), h('.bubble', {}, h('small', {}, mine ? `You ${sent}` : `${m.from_name} ${sent}`), h('p', {}, m.text), !mine && m.from_user != null && p && h('button.chip', { type: 'button', onclick: () => { const to = $('.compose select[name=to]'); if (!to) return; to.value = String(m.from_user); if (!to.value) { toast('Recipient is unavailable'); return; } $('.compose input[name=text]')?.focus(); } }, 'Reply privately'), h('small', {}, clock(m.ts) + (mine && seen.length ? `, seen${m.to_user == null ? ` by ${seen.join(', ')}` : ''}` : '')))));
+    out.push(h('.msg' + (mine ? '.mine' : ''), {}, !mine && (p ? avatar(p, '.tiny') : h('.dot.tiny.place', {}, placeIcon('home'))), h('.bubble', {}, h('small', {}, mine ? `You ${sent}` : `${m.from_name} ${sent}`), h('p', { onclick: () => { if (!mine && p) openConversation(String(m.from_user)); else if (mine && m.to_user != null) openConversation(String(m.to_user)); } }, m.text), !mine && m.from_user != null && p && h('button.chip', { type: 'button', onclick: () => openConversation(String(m.from_user)) }, 'Reply privately'), h('small', {}, clock(m.ts) + (mine && seen.length ? `, seen${m.to_user == null ? ` by ${seen.join(', ')}` : ''}` : '')))));
   }
-  box.replaceChildren(S.older ? h('button', { onclick: run(async () => { const l = await api(`messages?before=${S.messages[0].id}`); S.older = l.length >= 60; S.messages.unshift(...l); drawThread(); }) }, 'Show older') : '', ...(out.length ? out : [h('.empty', {}, icon('chat'), h('h2', {}, 'No messages yet'), h('p.soft', {}, 'Send a quick note to everyone or to one person.'))]));
+  box.replaceChildren(S.older ? h('button', { onclick: run(async () => { const l = await api(`messages?before=${S.messages[0].id}`); S.older = l.length >= 60; mergeMessages(l); drawThread(); }) }, 'Show older') : '', ...(out.length ? out : [h('.empty', {}, icon('chat'), h('h2', {}, 'No messages yet'), h('p.soft', {}, 'Send a quick note to everyone or to one person.'))]));
   if (stuck) box.scrollTop = box.scrollHeight;
-  const fresh = S.messages.filter(m => m.from_user !== S.me.id && !m.read.includes(S.me.id)).map(m => m.id);
+  const fresh = S.messages.filter(m => inConversation(m) && m.from_user !== S.me.id && !m.read.includes(S.me.id)).map(m => m.id);
   if (fresh.length && S.live && !document.hidden) { fresh.forEach(i => S.messages.find(m => m.id === i).read.push(S.me.id)); api('messages/seen', 'POST', { ids: fresh, read: true }).then(r => { S.unread = r.unread; drawBadge(); }).catch(() => {}); }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'messages') drawThread(); });
@@ -621,7 +667,7 @@ function drawHead() {
       p.id !== S.me.id && p.paired && pingButton(p, S.pings[p.id] ? null : `Ping ${p.name}`),
       p.paired && S.live && S.role !== 'friend' && p.role !== 'friend' && !S.pings[p.id] && (p.id !== S.me.id || S.me.kind === 'web') && key(h('button', { onclick: () => ringForm(p) }, icon('loud'), p.id === S.me.id ? 'Find my phone' : 'Ring on silent'), 'ring'),
       p.id === S.me.id && S.pings[p.id] && pingButton(p),
-      p.id !== S.me.id && key(h('button', { onclick: () => { S.writeTo = p.id; go('messages'); } }, icon('chat'), 'Message'), 'write'),
+      p.id !== S.me.id && key(h('button', { onclick: () => { go('messages', p.id); } }, icon('chat'), 'Message'), 'write'),
       S.grown && p.role !== 'friend' && key(h('button' + (p.off_until ? '.on' : ''), { onclick: () => offForm(p) }, icon('bed'), offText(p) || 'Off today'), 'off'),
       p.id === S.me.id && key(h('button', { onclick: lookForm }, icon('smile'), 'My icon'), 'look'),
       !p.paired && canConnect(p) && key(h('button.ping', { onclick: run(() => connectPhone(p)) }, icon('phone'), 'Connect phone'), 'connect'),

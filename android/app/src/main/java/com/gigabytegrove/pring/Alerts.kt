@@ -120,7 +120,7 @@ object Notify {
         val from = m.getString("from_name")
         post(9, m.getString("id"), NotificationCompat.Builder(c, channel(Tones.Kind.MESSAGE)).setSmallIcon(R.drawable.ic_notify).setContentTitle(if (m.isNull("to_user")) c.getString(R.string.to_family, from) else from)
             .setContentText(m.getString("text")).setStyle(NotificationCompat.BigTextStyle().bigText(m.getString("text"))).setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setWhen(m.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 12) { action = "messages"; putExtra("open", "messages") }).build())
+            .setWhen(m.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 12) { action = "messages:${m.getString("id")}"; putExtra("open", "messages"); if (!m.isNull("to_user") && !m.isNull("from_user")) putExtra("message_sender", m.getInt("from_user")) }).build())
     }
     fun messagesRead() { val m = c.getSystemService(NotificationManager::class.java); m.activeNotifications.filter { it.id == 9 }.forEach { m.cancel(it.tag, 9) } }
 

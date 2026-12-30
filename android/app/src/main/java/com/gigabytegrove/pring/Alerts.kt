@@ -122,7 +122,7 @@ object Notify {
             .setContentText(m.getString("text")).setStyle(NotificationCompat.BigTextStyle().bigText(m.getString("text"))).setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setWhen(m.getLong("ts")).setShowWhen(true).setAutoCancel(true).setContentIntent(open(MainActivity::class.java, 12) { action = "messages:${m.getString("id")}"; putExtra("open", "messages"); if (!m.isNull("to_user") && !m.isNull("from_user")) putExtra("message_sender", m.getInt("from_user")) }).build())
     }
-    fun messagesRead() { val m = c.getSystemService(NotificationManager::class.java); m.activeNotifications.filter { it.id == 9 }.forEach { m.cancel(it.tag, 9) } }
+    fun messagesRead(ids: org.json.JSONArray) { val m = c.getSystemService(NotificationManager::class.java); for (i in 0 until ids.length()) m.cancel(ids.getLong(i).toString(), 9) }
 
     fun ring(r: Ring.Call) {
         val open = open(RingActivity::class.java, 13)

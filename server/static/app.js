@@ -81,6 +81,7 @@ if (native) native.onmessage = e => {
   if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); w?.(m); }
   else if (m.live) { S.live = true; receive(m.live); if (m.live.type !== 'message') sendFaces(); }
   else if (m.open) { const [v, id] = [].concat(m.open); if (v === 'suggest') run(() => openSuggestion(id))(); else if (v !== 'person' || who(id)) go(v, v === 'messages' && id == null ? 'all' : id); }
+  else if (m.conversationSync) syncConversation();
   else if (m.back) goBack();
   else if (m.status) { const was = S.phone?.hide_ok; S.phone = m.status; drawHeader(); if (was !== undefined && was !== m.status.hide_ok && S.view === 'settings' && S.section === 'phone') drawPanel(); } // back from Android's settings
   else if (m.local) receive({ type: 'person', person: m.local });
@@ -214,7 +215,7 @@ function receive(m) {
   } else if (m.type === 'message') {
     S.unread = m.unread; drawBadge();
     mergeMessages([m.message]);
-    if (S.view === 'messages') { drawThread(); if (S.chatTarget == null) messagesView($('.scroll')); } else if (m.message.from_user !== S.me.id && !m.message.read.includes(S.me.id) && now() - m.message.ts < 60000) toast(`${m.message.from_name}: ${m.message.text}`);
+    if (S.view === 'messages' && inConversation(m.message)) drawThread(); else if (m.message.from_user !== S.me.id && !m.message.read.includes(S.me.id) && now() - m.message.ts < 60000) toast(`${m.message.from_name}: ${m.message.text}`);
   } else if (m.type === 'event') {
     if (S.view === 'activity' && S.feed) { S.feed.unshift(m.event); drawFeed(); }
   } else if (m.type === 'sos') {
@@ -336,7 +337,7 @@ function go(view, id = null) {
   clearTimeout(histTimer); // or it would soon ask for the history of nobody
   whoPopup?.remove();
   if (view === 'messages') S.chatTarget = id == null ? null : String(id);
-  S.view = view; S.sel = id; S.hist = null; S.scrub = null; win = null; stopDraft();
+  S.view = view; syncConversation(); S.sel = id; S.hist = null; S.scrub = null; win = null; stopDraft();
   trail.clearLayers(); ghost?.remove(); ghost = null;
   $('.shell').className = 'shell v-' + view;
   $('.ribbon')?.remove();
@@ -507,8 +508,12 @@ function inConversation(m) {
   return m.from_user === S.me.id ? String(m.to_user) === S.chatTarget :
     m.to_user === S.me.id && String(m.from_user) === S.chatTarget;
 }
+function syncConversation() {
+  if (native) api('app/conversation', 'POST', { target: S.view === 'messages' && !document.hidden ? S.chatTarget : null }).catch(() => {});
+}
 function openConversation(id) {
   S.chatTarget = id;
+  syncConversation();
   messagesView($('.scroll'));
   $('.compose input[name=text]')?.focus();
 }
@@ -565,7 +570,7 @@ function drawThread(down) {
   const fresh = S.messages.filter(m => inConversation(m) && m.from_user !== S.me.id && !m.read.includes(S.me.id)).map(m => m.id);
   if (fresh.length && S.live && !document.hidden) { fresh.forEach(i => S.messages.find(m => m.id === i).read.push(S.me.id)); api('messages/seen', 'POST', { ids: fresh, read: true }).then(r => { S.unread = r.unread; drawBadge(); }).catch(() => {}); }
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'messages') drawThread(); });
+document.addEventListener('visibilitychange', () => { syncConversation(); if (!document.hidden && S.view === 'messages') drawThread(); });
 
 /* The home screen widget and Home Assistant can't draw these icons themselves, so each is kept as a small picture. */
 const faces = new Map();

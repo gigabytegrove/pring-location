@@ -1067,6 +1067,7 @@ function personForm(u, users = [], friend = u?.role === 'friend') {
 /* Phones report "1.3.0 (29909000)": the name people read and the build number that decides. */
 /* What a phone says about a newer build, in words. */
 const UPDATE_STATE = {
+  policy: "Android or parental management blocks APK installation. Interface updates can still install. A parent or administrator must authorize native updates.",
   permission: "This phone doesn't let Pring install updates. On the phone, open Pring, Settings, This phone, Permissions, and allow Update by itself. The update then starts by itself.",
   confirm: 'Android wants someone to approve it. On the phone, tap the notification "An update is ready".',
   sos: 'Waiting for a call for help to end.', off: 'Automatic updates are turned off.', open: 'The rest installs once the app is closed.',

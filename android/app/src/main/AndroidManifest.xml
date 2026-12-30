@@ -44,6 +44,7 @@
                 <data android:scheme="pring" android:host="pair" />
             </intent-filter>
         </activity>
+        <activity android:name=".UpdateGuideActivity" android:exported="false" />
         <activity android:name=".PhoneActivity" android:exported="false" android:label="@string/this_phone" />
         <activity android:name=".SosActivity" android:exported="false" android:launchMode="singleTask" android:showWhenLocked="true" />
         <activity android:name=".AlarmActivity" android:exported="false" android:launchMode="singleTask" android:excludeFromRecents="true"

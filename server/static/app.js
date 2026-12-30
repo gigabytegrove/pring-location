@@ -80,7 +80,7 @@ if (native) native.onmessage = e => {
   const m = JSON.parse(e.data);
   if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); w?.(m); }
   else if (m.live) { S.live = true; receive(m.live); if (m.live.type !== 'message') sendFaces(); }
-  else if (m.open) { const [v, id] = [].concat(m.open); if (v === 'suggest') run(() => openSuggestion(id))(); else if (v !== 'person' || who(id)) go(v, id); }
+  else if (m.open) { const [v, id] = [].concat(m.open); if (v === 'suggest') run(() => openSuggestion(id))(); else if (v !== 'person' || who(id)) go(v, v === 'messages' && id == null ? 'all' : id); }
   else if (m.back) goBack();
   else if (m.status) { const was = S.phone?.hide_ok; S.phone = m.status; drawHeader(); if (was !== undefined && was !== m.status.hide_ok && S.view === 'settings' && S.section === 'phone') drawPanel(); } // back from Android's settings
   else if (m.local) receive({ type: 'person', person: m.local });
@@ -214,7 +214,7 @@ function receive(m) {
   } else if (m.type === 'message') {
     S.unread = m.unread; drawBadge();
     mergeMessages([m.message]);
-    if (S.view === 'messages') drawThread(); else if (m.message.from_user !== S.me.id && !m.message.read.includes(S.me.id) && now() - m.message.ts < 60000) toast(`${m.message.from_name}: ${m.message.text}`);
+    if (S.view === 'messages') { drawThread(); if (S.chatTarget == null) messagesView($('.scroll')); } else if (m.message.from_user !== S.me.id && !m.message.read.includes(S.me.id) && now() - m.message.ts < 60000) toast(`${m.message.from_name}: ${m.message.text}`);
   } else if (m.type === 'event') {
     if (S.view === 'activity' && S.feed) { S.feed.unshift(m.event); drawFeed(); }
   } else if (m.type === 'sos') {
@@ -335,7 +335,7 @@ function go(view, id = null) {
   if (view === 'settings') { S.section = id; id = null; }
   clearTimeout(histTimer); // or it would soon ask for the history of nobody
   whoPopup?.remove();
-  if (view === 'messages') S.chatTarget = id == null ? (S.role === 'friend' ? null : 'all') : String(id);
+  if (view === 'messages') S.chatTarget = id == null ? null : String(id);
   S.view = view; S.sel = id; S.hist = null; S.scrub = null; win = null; stopDraft();
   trail.clearLayers(); ghost?.remove(); ghost = null;
   $('.shell').className = 'shell v-' + view;
@@ -518,11 +518,12 @@ async function messagesView(box) {
     box.chatTarget = target;
     const peer = S.people.find(p => String(p.id) === target && p.id !== S.me.id);
     const valid = target === 'all' ? !friend : !!peer;
-    const picker = h('select', { 'aria-label': 'Open conversation', onchange: e => openConversation(e.target.value || null) },
-      h('option', { value: '', disabled: true }, 'Choose conversation'),
-      !friend && h('option', { value: 'all' }, 'Family chat'),
-      S.people.filter(p => p.id !== S.me.id).map(p => h('option', { value: String(p.id) }, p.name)));
-    picker.value = target || '';
+    if (target == null) {
+      box.replaceChildren(h('.conversation-list', {}, h('h2', {}, 'Messages'),
+        !friend && h('button.conversation-row', { type: 'button', onclick: () => openConversation('all') }, icon('people'), h('span', {}, 'Family chat')),
+        ...S.people.filter(p => p.id !== S.me.id).map(p => h('button.conversation-row', { type: 'button', onclick: () => openConversation(String(p.id)) }, avatar(p, '.tiny'), h('span', {}, p.name)))));
+      return;
+    }
     const text = h('input', { name: 'text', maxLength: 500, autocomplete: 'off', placeholder: 'Message', 'aria-label': 'Message', enterKeyHint: 'send', disabled: !valid });
     const submit = h('button.primary', { type: 'submit', 'aria-label': 'Send', disabled: !valid }, icon('send'));
     let sending = false;
@@ -536,7 +537,7 @@ async function messagesView(box) {
         if (text.value.trim() === t) text.value = '';
       } finally { sending = false; submit.disabled = !valid; text.disabled = !valid; }
     };
-    box.replaceChildren(h('.chat', {}, picker, h('h2', {}, target === 'all' ? 'Family chat' : peer ? 'Direct message · ' + peer.name : 'Choose a conversation'),
+    box.replaceChildren(h('.chat', {}, h('.conversation-header', {}, h('button', { type: 'button', 'aria-label': 'All conversations', onclick: () => openConversation(null) }, icon('back')), h('h2', {}, target === 'all' ? 'Family chat' : peer ? peer.name : 'Recipient unavailable')),
       h('.thread', { role: 'log', 'aria-label': 'Messages' }, h('p.soft', {}, 'Loading…')),
       h('form.compose', { onsubmit: run(async e => { e.preventDefault(); await send(text.value.trim()); }) },
         h('.chips', {}, (S.config.quick_messages || []).map(t => h('button.chip', { type: 'button', disabled: !valid, onclick: run(() => send(t)) }, t))),
@@ -557,7 +558,7 @@ function drawThread(down) {
     const mine = m.from_user === S.me.id, p = who(m.from_user), d = new Date(m.ts).toDateString();
     if (d !== day) { day = d; out.push(h('h2.dayhead', {}, d === new Date(now()).toDateString() ? 'Today' : new Date(m.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }))); }
     const seen = m.read.map(i => who(i)?.name).filter(Boolean), sent = m.to_user == null ? 'to everyone' : `to ${mine ? who(m.to_user)?.name || 'someone' : 'you'}`;
-    out.push(h('.msg' + (mine ? '.mine' : ''), {}, !mine && (p ? avatar(p, '.tiny') : h('.dot.tiny.place', {}, placeIcon('home'))), h('.bubble', {}, h('small', {}, mine ? `You ${sent}` : `${m.from_name} ${sent}`), h('p', { onclick: () => { if (!mine && p) openConversation(String(m.from_user)); else if (mine && m.to_user != null) openConversation(String(m.to_user)); } }, m.text), !mine && m.from_user != null && p && h('button.chip', { type: 'button', onclick: () => openConversation(String(m.from_user)) }, 'Reply privately'), h('small', {}, clock(m.ts) + (mine && seen.length ? `, seen${m.to_user == null ? ` by ${seen.join(', ')}` : ''}` : '')))));
+    out.push(h('.msg' + (mine ? '.mine' : ''), {}, !mine && (p ? avatar(p, '.tiny') : h('.dot.tiny.place', {}, placeIcon('home'))), h('.bubble', {}, h('small', {}, mine ? `You ${sent}` : `${m.from_name} ${sent}`), h('p', { onclick: () => { if (m.to_user == null && !mine && p) openConversation(String(m.from_user)); else $('.compose input[name=text]')?.focus(); } }, m.text), m.to_user == null && !mine && m.from_user != null && p && h('button.chip', { type: 'button', onclick: () => openConversation(String(m.from_user)) }, 'Message ' + p.name), h('small', {}, clock(m.ts) + (mine && seen.length ? `, seen${m.to_user == null ? ` by ${seen.join(', ')}` : ''}` : '')))));
   }
   box.replaceChildren(S.older ? h('button', { onclick: run(async () => { const l = await api(`messages?before=${S.messages[0].id}`); S.older = l.length >= 60; mergeMessages(l); drawThread(); }) }, 'Show older') : '', ...(out.length ? out : [h('.empty', {}, icon('chat'), h('h2', {}, 'No messages yet'), h('p.soft', {}, 'Send a quick note to everyone or to one person.'))]));
   if (stuck) box.scrollTop = box.scrollHeight;

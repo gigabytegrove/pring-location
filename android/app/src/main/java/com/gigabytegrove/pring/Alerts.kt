@@ -177,7 +177,7 @@ object Notify {
     /** Before Android 12, and whenever Android insists, installing takes one tap. */
     fun update(confirm: Intent) = post(UPDATE_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify).setAutoCancel(true)
         .setContentTitle(c.getString(R.string.update_ready)).setContentText(c.getString(R.string.update_tap))
-        .setContentIntent(PendingIntent.getActivity(c, 8, confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
+        .setContentIntent(PendingIntent.getActivity(c, 8, UpdateGuideActivity.guide(c, confirm), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
     /** For a phone that skipped that step of the setup. */
     fun allowUpdates() = post(UPDATE_ID, null, NotificationCompat.Builder(c, STATUS).setSmallIcon(R.drawable.ic_notify).setAutoCancel(true)
         .setContentTitle(c.getString(R.string.update_ready)).setContentText(c.getString(R.string.update_allow))

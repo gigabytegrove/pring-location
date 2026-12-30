@@ -163,7 +163,7 @@ class UpdateReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> return
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 IntentCompat.getParcelableExtra(i, Intent.EXTRA_INTENT, Intent::class.java)?.let {
-                    Notify.update(it); if (Engine.visible > 0) c.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    Notify.update(it); if (Engine.visible > 0) c.startActivity(UpdateGuideActivity.guide(c, it)) }
                 Updater.ended("confirm"); return
             }
             PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> { Notify.attention(c.getString(R.string.update_key)); "It was signed with a different key" }

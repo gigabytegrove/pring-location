@@ -49,7 +49,7 @@ class UpdateGuideActivity : Activity() {
             text = "Continue to Android installer"
             isEnabled = confirmation != null
             setOnClickListener {
-                try { startActivity(confirmation); finish() }
+                try { startActivity(confirmation ?: return@setOnClickListener); finish() }
                 catch (_: android.content.ActivityNotFoundException) {
                     android.widget.Toast.makeText(this@UpdateGuideActivity, "Open Pring and request the update again.", android.widget.Toast.LENGTH_LONG).show()
                     finish()
@@ -58,7 +58,7 @@ class UpdateGuideActivity : Activity() {
         })
         column.addView(Button(this).apply {
             text = "Remind me later"
-            setOnClickListener { finish() }
+            setOnClickListener { if (confirmation != null) Notify.update(confirmation); finish() }
         })
         setContentView(ScrollView(this).apply { addView(column) })
     }

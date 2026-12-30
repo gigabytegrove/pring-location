@@ -119,8 +119,9 @@ class MainActivity : Screen() {
         if (::b.isInitialized) io.execute { Engine.mirror.flush() }
         swap()
     }
-    override fun onPause() { Engine.activeConversation = null; super.onPause() }
-    override fun onResume() { super.onResume(); tell(JSONObject().put("conversationSync", true)) }
+    private var conversationForeground = false
+    override fun onPause() { conversationForeground = false; Engine.activeConversation = null; super.onPause() }
+    override fun onResume() { super.onResume(); conversationForeground = true; tell(JSONObject().put("conversationSync", true)) }
     override fun onDestroy() { Engine.activeConversation = null; io.shutdown(); if (::b.isInitialized) b.web.destroy(); super.onDestroy() }
 
     override fun draw() {
@@ -162,7 +163,7 @@ class MainActivity : Screen() {
             main.post { tell(r) }
         } }
         when (q.getString("path").removePrefix("app/")) {
-            "conversation" -> { Engine.activeConversation = if (hasWindowFocus() || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) body.optString("target").takeIf { it == "all" || it.toIntOrNull()?.let { n -> n > 0 } == true } else null; answer() }
+            "conversation" -> { Engine.activeConversation = if (conversationForeground) body.optString("target").takeIf { it == "all" || it.toIntOrNull()?.let { n -> n > 0 } == true } else null; answer() }
             "status" -> slowly { status().put("maps", Engine.tiles.size()) }
             "server" -> slowly {
                 val to = Net.cleanServer(body.optString("url")) ?: throw HttpError(0, getString(R.string.bad_server))

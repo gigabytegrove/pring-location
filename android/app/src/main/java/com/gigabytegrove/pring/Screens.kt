@@ -114,11 +114,14 @@ class MainActivity : Screen() {
     }
     override fun onStop() {
         super.onStop()
+        Engine.activeConversation = null
         main.removeCallbacksAndMessages(RETRY); socket?.cancel(); socket = null; Engine.bridge.online = false; Tones.stopPreview()
         if (::b.isInitialized) io.execute { Engine.mirror.flush() }
         swap()
     }
-    override fun onDestroy() { io.shutdown(); if (::b.isInitialized) b.web.destroy(); super.onDestroy() }
+    override fun onPause() { Engine.activeConversation = null; super.onPause() }
+    override fun onResume() { super.onResume(); tell(JSONObject().put("conversationSync", true)) }
+    override fun onDestroy() { Engine.activeConversation = null; io.shutdown(); if (::b.isInitialized) b.web.destroy(); super.onDestroy() }
 
     override fun draw() {
         if (!::b.isInitialized) return
@@ -159,6 +162,7 @@ class MainActivity : Screen() {
             main.post { tell(r) }
         } }
         when (q.getString("path").removePrefix("app/")) {
+            "conversation" -> { Engine.activeConversation = if (hasWindowFocus() || lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) body.optString("target").takeIf { it == "all" || it.toIntOrNull()?.let { n -> n > 0 } == true } else null; answer() }
             "status" -> slowly { status().put("maps", Engine.tiles.size()) }
             "server" -> slowly {
                 val to = Net.cleanServer(body.optString("url")) ?: throw HttpError(0, getString(R.string.bad_server))
@@ -217,8 +221,9 @@ class MainActivity : Screen() {
             if (q.optBoolean("watch")) { Ui.works(); watch(); go() }
             else if (q.optString("path").startsWith("app/")) app(q)
             else if (!io.isShutdown) io.execute {
-                if (q.optString("path") == "messages/seen") Notify.messagesRead()
-                val a = Engine.bridge.handle(q); main.post { tell(a) } }
+                val a = Engine.bridge.handle(q)
+                if (q.optString("path") == "messages/seen" && !a.has("error") && q.optJSONObject("body")?.optBoolean("read") == true) q.optJSONObject("body")?.optJSONArray("ids")?.let { Notify.messagesRead(it) }
+                main.post { tell(a) } }
         }
         b.web.webViewClient = object : WebViewClient() {
             override fun onRenderProcessGone(v: WebView, d: android.webkit.RenderProcessGoneDetail): Boolean { page = null; recreate(); return true }
